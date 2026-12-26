@@ -123,7 +123,7 @@ class Studio(BaseHTTPRequestHandler):
                 raise ValueError("Paramètres de connexion inattendus")
             self.emit({"output": self.session.execute(data, self.emit)})
         except HTTPError as exc:
-            self.emit({"error": f"Runpod HTTP {exc.code} · Vérifiez la clé, les droits et la configuration de l’endpoint."})
+            self.emit({"error": getattr(exc, "studio_message", f"Requête refusée · HTTP {exc.code}")})
         except ValueError as exc:
             self.emit({"error": str(exc)[:480]})
         except OSError as exc:

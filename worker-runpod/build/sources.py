@@ -32,9 +32,26 @@ def replace(file, old, new):
     path.write_text(text.replace(old, new))
 
 
+def configure_flux_adapter(file):
+    """Le chargeur Flux de cette révision ne fournit pas weight_name en mode hors ligne."""
+    # Cibler uniquement la fusion Flux. La branche non Flux emploie le même appel.
+    prefix = "                    "
+    call = 'pipe.load_lora_weights(self.model_config.lora_path, adapter_name="lora1")'
+    fixed = (
+        "adapter_file = self.model_config.lora_path",
+        "pipe.load_lora_weights(",
+        "    os.path.dirname(adapter_file),",
+        "    weight_name=os.path.basename(adapter_file),",
+        '    adapter_name="lora1", local_files_only=True, use_safetensors=True,',
+        ")",
+    )
+    replace(file, "\n" + prefix + call, "".join("\n" + prefix + line for line in fixed))
+
+
 if __name__ == "__main__":
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(checkout, REPOS))
+    configure_flux_adapter("/opt/ai-toolkit/toolkit/stable_diffusion_model.py")
     # Refus explicite si PuLID ne détecte pas de visage. Ne pas entraîner une identité arbitraire.
     replace("/opt/pulid/pulidflux.py", 'logging.warning("PuLID warning: No faces detected in any of the given images, returning unmodified model.")',
             'raise ValueError("Aucun visage exploitable dans la référence")')

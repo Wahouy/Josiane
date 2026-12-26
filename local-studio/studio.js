@@ -3,6 +3,8 @@ const $ = id => document.getElementById(id);
 let state = {}, working = false, stopping = false, mode = "video", previous, current, picked;
 let first = true, requestId = 0;
 const labels = {
+  catalog:"Vérification des GPU Serverless", known_pools:"Catalogue restreint · groupes Runpod H100 et A100 de 80 Go",
+  templates:"Recherche du modèle Serverless", hub_search:"Recherche de l’image dans le Hub Runpod",
   balance:"Lecture du solde initial", search:"Recherche du studio", github:"Vérification du dépôt GitHub public",
   hub:"Image du Hub disponible", template:"Modèle Serverless du studio", bootstrap:"Installation depuis GitHub au démarrage du GPU · temps facturable",
   build:"Build Docker Runpod", install:"Installation du worker depuis GitHub", create:"Création de l’endpoint",
@@ -12,7 +14,7 @@ const labels = {
   direction:"Direction de la scène", storyboard:"Découpage des plans", keyframe:"Image clé FLUX.1 Schnell",
   animation:"Animation Wan", quality:"Contrôle visuel", selected:"Prise retenue", speech:"Synthèse vocale",
   voice_design:"Création de la voix", transcription:"Transcription", dataset:"Création des portraits",
-  training:"Entraînement du LoRA", lipsync:"Synchronisation labiale", foley:"Bruitages", music:"Musique",
+  training:"Entraînement du LoRA", validate_lora:"Vérification du LoRA", lipsync:"Synchronisation labiale", foley:"Bruitages", music:"Musique",
   mix:"Mixage", encoding:"Encodage", receive:"Réception", upload:"Envoi", export:"Préparation des fichiers",
   rollback:"Échec ou annulation du démarrage · fermeture", purge:"Nettoyage distant", purge_pending:"Purge à confirmer",
   shutdown:"Mise à zéro des workers", drain:"Workers encore présents", unconfirmed:"Arrêt à confirmer",
@@ -51,7 +53,7 @@ function progress(event, time) {
   if (p.label || p.file) bits.push(p.label || p.file);
   if (p.stage === "download") bits.push((p.bytes / 1e9).toFixed(2) + " / " + (p.total / 1e9).toFixed(2) + " Go");
   if (p.index) bits.push(p.index + "/" + p.total);
-  if (p.steps) bits.push(p.steps + " étapes");
+  if (p.steps) bits.push((Number.isInteger(p.step) ? p.step + "/" : "") + p.steps + " étapes");
   if (p.shot) bits.push("plan " + p.shot);
   if (p.attempt) bits.push("essai " + p.attempt + "/3");
   if (Number.isFinite(p.score)) bits.push(p.score + "/100");

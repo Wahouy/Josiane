@@ -9,7 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import warmup
 from comfy_client import graph, WORKFLOWS
 from director import build_request, render, validate_request, FIELDS
-from train_lora import config, normalize, ANGLES
+from train_lora import config, normalize, ANGLES, run_trainer, training_error
+from build.sources import configure_flux_adapter
 
 
 class StageOne(unittest.TestCase):
@@ -94,6 +95,37 @@ class StageOne(unittest.TestCase):
             config("data", "out", "../outside", 800, 16)
         with self.assertRaises(ValueError):
             config("data", "out", "jsn001", 50000, 16)
+
+    def test_offline_flux_adapter(self):
+        call = 'pipe.load_lora_weights(self.model_config.lora_path, adapter_name="lora1")'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "stable_diffusion_model.py"
+            path.write_text("if True:\n" + " " * 20 + call + "\nif False:\n" + " " * 12 + call)
+            configure_flux_adapter(path)
+            fixed = path.read_text()
+            compile(fixed, str(path), "exec")
+            self.assertEqual(fixed.count(call), 1)
+            self.assertIn("weight_name=os.path.basename(adapter_file)", fixed)
+            self.assertIn("os.path.dirname(adapter_file)", fixed)
+            self.assertIn("local_files_only=True, use_safetensors=True", fixed)
+            with self.assertRaises(RuntimeError):
+                configure_flux_adapter(path)
+
+    def test_trainer_progress_and_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = Path(d) / "run.py"
+            job = Path(d) / "job.json"
+            script.write_text('import sys\nprint("character:  25%|##   | 200/800 [00:30]", file=sys.stderr)')
+            events = []
+            run_trainer(job, 800, events.append, cwd=d)
+            self.assertEqual(events[-1], {"stage":"training","step":200,"steps":800,"percent":25})
+            script.write_text('raise ValueError("When using the offline mode, you must specify a weight_name.")')
+            with self.assertRaisesRegex(RuntimeError, "weight_name"):
+                run_trainer(job, 800, events.append, cwd=d)
+            message = training_error("ValueError: /tmp/session_123/file.json hf_secret", 1)
+            self.assertNotIn("session_123", message)
+            self.assertNotIn("hf_secret", message)
+            self.assertIn("Mémoire GPU",training_error("torch.OutOfMemoryError: CUDA out of memory.",1))
 
     def test_photo_normalization(self):
         with tempfile.TemporaryDirectory() as d:

@@ -60,11 +60,16 @@ def wait_for(api, key, endpoint, payload, event, cancel=None, account=None, trac
             if time.monotonic() >= deadline:
                 raise TimeoutError("Délai Runpod dépassé")
             progress = job.get("progress")
+            # Runpod peut placer progress_update dans output tant que la tâche tourne.
+            if not progress and job["status"] == "IN_PROGRESS":
+                progress = job.get("output")
             if isinstance(progress, str):
                 try:
                     progress = json.loads(progress)
                 except ValueError:
                     progress = None
+            if not isinstance(progress, dict) or not isinstance(progress.get("stage"), str):
+                progress = None
             event({"status": job["status"], "progress": progress})
             delay = .5 if quick else 2
             if cancel is None:

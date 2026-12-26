@@ -9,9 +9,11 @@ import threading
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
 import cloud
+from cloud import api as real_api
 from library import media, read
 from production_client import wait_for
 from session import Session
@@ -86,6 +88,7 @@ class Service:
         if route == "/templates":
             return {"templates": self.templates}
         if route == "/catalog/gpus":
+            assert parse_qs(urlsplit(url).query) == {"include": ["AVAILABILITY"], "product": ["SERVERLESS"]}
             return {"gpus": GPUS}
         if route == "/catalog/repos":
             return {"repos": [{"repository": {"owner": "atelier", "name": "film"},
@@ -167,6 +170,72 @@ class Local(unittest.TestCase):
         ep, = self.service.endpoints
         self.assertEqual(ep["templateId"], "local")
         self.assertNotIn("image", ep)
+
+    def test_catalog_read_optional(self):
+        def limited(key, url, *args, **kwargs):
+            if "/catalog/" in url:
+                raise HTTPError(url, 403, "this token does not grant catalog:read", {}, io.BytesIO())
+            return self.service(key, url, *args, **kwargs)
+
+        with patch("cloud.api", limited), patch("cloud.github_source", return_value={
+            "image":cloud.BASE, "env":{"JOSIANNE_COMMIT":"a"*40}, "cmd":["bash build/boot.sh"]
+        }):
+            self.run_job(START)
+            ep, = self.service.endpoints
+            self.assertEqual(ep["gpu"]["pools"], ["ADA_80_PRO","AMPERE_80"])
+            self.assertEqual(ep["gpu"]["excludedTypes"], ["NVIDIA H100 NVL"])
+            self.assertEqual(ep["gpu"]["count"], 1)
+            self.assertIn("known_pools", [e["progress"]["stage"] for e in self.lines])
+            self.assertEqual(self.session.remote.rates, {})
+            self.run_job(STOP)
+            self.run_job(START)
+            self.assertEqual(len(self.service.endpoints), 1)
+            self.run_job(STOP)
+
+    def test_error_reports_route_not_key(self):
+        url = cloud.REST + "/catalog/gpus?product=SERVERLESS"
+        detail = {"detail":"product requires include=AVAILABILITY", "errors":[KEY, "Bearer other-secret"]}
+        exc = HTTPError(url,400,"Bad request",{},io.BytesIO(json.dumps(detail).encode()))
+        with patch("cloud.private_http.open",side_effect=exc), self.assertRaises(HTTPError) as err:
+            real_api(KEY,url)
+        text = err.exception.studio_message
+        self.assertIn("HTTP 400 · GET /v2/catalog/gpus", text)
+        self.assertIn("include=AVAILABILITY", text)
+        self.assertNotIn("other-secret", text)
+        self.assertNotIn(KEY, text)
+
+    def test_no_fallback_for_invalid_key_or_invalid_query(self):
+        for status in (400,401,429):
+            remote = cloud.Cloud(REPO,KEY)
+            exc = HTTPError(cloud.REST + "/catalog/gpus",status,"Failed",{},io.BytesIO())
+            with patch.object(remote,"rest",side_effect=exc), self.assertRaises(HTTPError):
+                remote.select_gpu(self.session.report)
+
+    def test_progress_from_runpod_output_is_not_the_final_result(self):
+        events = []
+        job = {"id":"task-1", "status":"IN_PROGRESS"}
+        first = {"stage":"download", "bytes":44286984137, "percent":55}
+        second = {"stage":"dataset", "index":9, "total":12}
+        third = {"stage":"training","step":400,"steps":800,"percent":50}
+        responses = iter([dict(job, output=json.dumps(first)),dict(job,output=second),
+                          dict(job,progress=json.dumps(third)),dict(job,output={"files":{}}),
+                          dict(job,status="COMPLETED",output={"status":"ready"})])
+        with patch("production_client.time.sleep"):
+            result = wait_for(lambda *args: next(responses), KEY, "https://api.runpod.ai/v2/studio",
+                              {"action":"warmup"}, events.append)
+        self.assertEqual(result, {"status":"ready"})
+        self.assertEqual([x["progress"] for x in events], [first,second,third,None])
+
+    def test_install_tracks_running_worker_not_standby(self):
+        self.session.remote = remote = cloud.Cloud(REPO, KEY)
+        ready = {"id":"active", "status":"RUNNING", "uptimeSeconds":34}
+        spare = {"id":"spare", "status":"INITIALIZING", "uptimeSeconds":None}
+        with patch.object(remote,"workers",return_value={"workers":[spare,ready]}), patch.object(remote,"watch") as watch:
+            self.session.queued = -100
+            remote.boot = 60
+            self.session.progress({"status":"IN_QUEUE","progress":None})
+            watch.assert_called_once_with("active",self.session.cancel)
+            self.assertEqual(self.session.events[-1]["event"]["progress"], {"stage":"install","percent":60})
 
     def test_pinned_public_source(self):
         sha = "b" * 40

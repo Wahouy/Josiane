@@ -39,4 +39,4 @@ if [ ! -f /opt/studio-ready ]; then
     touch /opt/studio-ready
 fi
 echo JOSIANNE_BOOT=100
-exec /usr/bin/tini -g -- python -u handler.py
+exec /usr/bin/tini -s -g -- python -u handler.py

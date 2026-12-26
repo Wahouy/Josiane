@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -76,6 +77,62 @@ def dataset(session, photo, token, report):
     return data
 
 
+def training_error(tail, code):
+    """Ne pas recopier le fichier de configuration, les légendes ou les chemins de session."""
+    for line in reversed(tail.splitlines()):
+        line = line.strip()
+        if not re.match(r"^(?:[\w.]+(?:Error|Exception)|Error running job):", line):
+            continue
+        if "out of memory" in line.lower():
+            return "Mémoire GPU insuffisante pendant l’entraînement du LoRA."
+        if "no space left" in line.lower():
+            return "Disque temporaire saturé pendant l’entraînement du LoRA."
+        line = re.sub(r"/tmp/session_[^\s'\"]+", "[session]", line)
+        line = re.sub(r"(?i)(?:bearer\s+|rpa_|hf_)[^\s,;]+", "[masqué]", line)
+        return "Entraînement LoRA · " + line[:270]
+    return f"Entraînement LoRA interrompu (code {code}). Consultez les journaux du worker."
+
+
+def run_trainer(job, steps, report, cwd="/opt/ai-toolkit", timeout=10800):
+    env = dict(os.environ, TMPDIR=str(job.parent), WANDB_MODE="disabled", HF_HUB_OFFLINE="1",
+               TRANSFORMERS_OFFLINE="1", PYTHONPATH="/opt/train-libs", PYTHONUNBUFFERED="1")
+    deadline = time.monotonic() + timeout
+    pattern = re.compile(rf"character:[^\r\n]*?\b(\d+)/{steps}\b")
+    last_step, tail = 0, ""
+    report({"stage": "training", "step": 0, "steps": steps, "percent": 0})
+    # Deux descripteurs distincts pour ne jamais bloquer le processus sur un tube plein.
+    log = job.with_suffix(".log")
+    with log.open("wb") as out, log.open("rb") as reader, subprocess.Popen(
+            [sys.executable, "run.py", str(job)], cwd=cwd, env=env,
+            stdout=out, stderr=subprocess.STDOUT) as process:
+        try:
+            while True:
+                try:
+                    code = process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    code = None
+                chunk = reader.read()
+                if chunk:
+                    tail = (tail + chunk.decode("utf-8", errors="replace"))[-32768:]
+                    matches = pattern.findall(tail)
+                    if matches and last_step < int(matches[-1]) <= steps:
+                        last_step = int(matches[-1])
+                        report({"stage": "training", "step": last_step, "steps": steps,
+                                "percent": min(99, last_step * 100 // steps)})
+                if code is not None:
+                    if code:
+                        message = training_error(tail, code)
+                        print(message, flush=True)
+                        raise RuntimeError(message)
+                    return
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Délai d’entraînement du LoRA dépassé")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
 def train(photo, destination, steps=800, rank=16, report=print):
     from safetensors import safe_open
     import torch
@@ -96,12 +153,11 @@ def train(photo, destination, steps=800, rank=16, report=print):
         dataset(session, photo, token, report)
         job = session / "job.json"
         job.write_text(json.dumps(spec))
-        report({"stage": "training", "steps": steps})
-        env = dict(os.environ, TMPDIR=tmp, WANDB_MODE="disabled", HF_HUB_OFFLINE="1",
-                   TRANSFORMERS_OFFLINE="1", PYTHONPATH="/opt/train-libs")
-        subprocess.run([sys.executable, "run.py", str(job)], cwd="/opt/ai-toolkit",
-                       env=env, check=True, timeout=10800)
+        run_trainer(job, steps, report)
+        report({"stage": "validate_lora", "step": steps, "steps": steps})
         file = session / "trained/character/character.safetensors"
+        if not file.is_file():
+            raise RuntimeError("ai-toolkit a terminé sans produire le fichier LoRA attendu")
         with safe_open(file, framework="pt", device="cpu") as weights:
             keys = weights.keys()
             if not any("lora" in k.lower() for k in keys):

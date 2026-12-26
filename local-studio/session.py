@@ -65,9 +65,12 @@ class Session:
             if time.monotonic() - self.queued > 12:
                 self.queued = time.monotonic()
                 workers = optional(r.workers) or {}
-                for worker in workers.get("workers", []):
-                    if worker.get("status") == "INITIALIZING":
-                        r.watch(worker["id"], self.cancel)
+                candidates = [w for w in workers.get("workers", [])
+                              if w.get("status") in ("RUNNING", "INITIALIZING")]
+                if candidates:
+                    # Les machines de réserve préchargent parfois uniquement l'image Docker.
+                    worker = max(candidates, key=lambda w: (w["status"] == "RUNNING", w.get("uptimeSeconds") or 0))
+                    r.watch(worker["id"], self.cancel)
             if 0 < r.boot < 100:
                 return self.report("install", percent=r.boot)
         self.emit(event)
@@ -128,6 +131,8 @@ class Session:
 
     def prepare(self):
         self.staged = None
+        self.remote.boot = 0
+        self.queued = 0
         self.report("wake")
         output = self.call({"action": "warmup"})
         if output.get("status") != "ready":

@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener, urlopen
 from xml.etree import ElementTree
 
@@ -41,6 +41,37 @@ def identifier(value):
     return value
 
 
+def runpod_error(exc, method, key):
+    """Conserver le contexte de la requête sans renvoyer en-têtes, paramètres ou contenu des jobs."""
+    route = urlsplit(exc.geturl()).path
+    title = f"Runpod HTTP {exc.code} · {method} {route}"
+    if exc.code == 401:
+        return title + " · Clé API refusée ou expirée."
+    if exc.code == 429:
+        return title + " · Limite de requêtes atteinte. Réessayez dans quelques instants."
+    if not exc.geturl().startswith(REST + "/"):
+        return title
+    try:
+        problem = json.loads(exc.read(8192))
+    except (OSError, ValueError):
+        return title
+    if not isinstance(problem, dict):
+        return title
+    detail = problem.get("detail")
+    if exc.code == 403:
+        scope = re.search(r"does not grant ([a-z_]+:[a-z_]+)\b", str(detail))
+        return title + (" · Droit requis " + scope[1] if scope else " · Accès refusé.")
+    if exc.code not in (400, 409, 422):
+        return title
+    errors = problem.get("errors")
+    parts = [detail] + (errors[:3] if isinstance(errors, list) else [])
+    message = " · ".join(s for s in parts if isinstance(s, str) and s)
+    message = message.replace(key, "[masqué]")
+    message = re.sub(r"(?i)(?:bearer\s+|rpa_)[^\s,;]+", "[masqué]", message)
+    message = " ".join(message.split())[:350]
+    return title + (" · " + message if message else "")
+
+
 def api(key, url, data=None, method=None, idem=None):
     headers = {"User-Agent": "Josianne-Studio/3", "Content-Type": "application/json"}
     if key:
@@ -52,8 +83,14 @@ def api(key, url, data=None, method=None, idem=None):
     req = Request(url, data=json.dumps(data).encode() if data is not None else None,
                   headers=headers, method=method)
     fetch = private_http.open if key else urlopen
-    with fetch(req, timeout=100 if "/runsync" in url else 25) as res:
-        return json.load(res)
+    try:
+        with fetch(req, timeout=100 if "/runsync" in url else 25) as res:
+            return json.load(res)
+    except HTTPError as exc:
+        if key:
+            exc.studio_message = runpod_error(exc, req.get_method(), key)
+            exc.close()
+        raise
 
 
 def github_source(slug):
@@ -114,6 +151,7 @@ class Cloud:
         self.rates = {}
         self.boot = 0
         self.reader = None
+        self.watched = None
 
     @property
     def path(self):
@@ -144,6 +182,7 @@ class Cloud:
 
     def source(self, report, templates=True):
         if templates:
+            report("templates")
             matches = [t for t in self.pages("/templates", "templates")
                        if t["name"] == self.name and t["serverless"]]
             if len(matches) > 1:
@@ -152,6 +191,7 @@ class Cloud:
                 report("template", label=self.name)
                 return {"templateId": identifier(matches[0]["id"])}
         try:
+            report("hub_search")
             for item in self.pages("/catalog/repos", "repos", owner=self.slug.split("/")[0]):
                 repo = item["repository"]
                 release = item.get("latestRelease") or {}
@@ -185,8 +225,23 @@ class Cloud:
             if time.monotonic() > deadline or cancel.wait(4):
                 raise ValueError("Suivi du build interrompu")
 
+    def select_gpu(self, report):
+        report("catalog")
+        try:
+            # Runpod exige l'expansion AVAILABILITY avec tout filtre product.
+            catalog = self.rest("/catalog/gpus?include=AVAILABILITY&product=SERVERLESS")
+        except HTTPError as exc:
+            if exc.code != 403:
+                raise
+            # Groupes publiés par Runpod. Le H100 NVL a 94 Go, hors du périmètre du studio.
+            # https://docs.runpod.io/sdk/configuration/gpu-types
+            report("known_pools")
+            return {"pools": ["ADA_80_PRO", "AMPERE_80"], "excludedTypes": ["NVIDIA H100 NVL"],
+                    "count": 1, "minCudaVersion": "12.8"}, {}
+        return gpu_config(catalog["gpus"])
+
     def deploy(self, existing, report, cancel):
-        gpu, self.rates = gpu_config(self.rest("/catalog/gpus?product=SERVERLESS")["gpus"])
+        gpu, self.rates = self.select_gpu(report)
         options = dict(gpu=gpu, disk=100, flashboot="FLASHBOOT", workers=WORKERS,
                        timeout=21600000, scaling={"type": "QUEUE_DELAY", "queueDelay": 4})
         if existing:
@@ -216,20 +271,21 @@ class Cloud:
         return self.rest(self.path + "/workers")
 
     def watch(self, worker, cancel):
-        if self.reader and self.reader.is_alive():
+        if self.watched == worker and self.reader and self.reader.is_alive():
             return
+        self.watched = worker
 
         def read():
-            url = REST + self.path + "/workers/" + identifier(worker) + "/logs?tail=100"
+            url = REST + self.path + "/workers/" + identifier(worker) + "/logs?source=container&tail=1000"
             try:
                 req = Request(url, headers={"Authorization": "Bearer " + self.key, "Accept": "text/event-stream"})
                 with private_http.open(req, timeout=12) as res:
                     for line in res:
-                        if cancel.is_set() or not self.key:
+                        if cancel.is_set() or not self.key or self.watched != worker:
                             break
                         match = re.search(rb"JOSIANNE_BOOT=(\d{1,3})", line)
                         if match:
-                            self.boot = min(100, int(match[1]))
+                            self.boot = max(self.boot, min(100, int(match[1])))
                             if self.boot == 100:
                                 break
             except (OSError, ValueError):
