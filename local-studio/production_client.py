@@ -9,12 +9,17 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.error import HTTPError
+from stock_and_dedup import Stock, atomic
 
 DATA = Path(__file__).resolve().parents[1] / "studio_data"
 PROFILES = {"profile.json", "voice.wav", "reference.png", "character.safetensors"}
 MEDIA = {"photo": {"photo.png"}, "video": {"video.mp4"}, "create_character": PROFILES}
 CHUNK = 4 << 20
 RESUME_TIMEOUT = 75
+
+
+class TrainingStalled(ValueError):
+    """Le dernier état d'entraînement est resté inchangé au-delà du garde-fou du worker."""
 
 
 def create_character(call, data, event, root=DATA):
@@ -83,6 +88,7 @@ def wait_for(api, key, endpoint, payload, event, cancel=None, account=None, trac
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", job_id):
         raise ValueError("Identifiant Runpod incorrect")
     deadline = time.monotonic() + ttl
+    last_training = training_since = None
     try:
         if track and job["status"] in ("IN_QUEUE", "IN_PROGRESS"):
             track(job_id)
@@ -100,13 +106,34 @@ def wait_for(api, key, endpoint, payload, event, cancel=None, account=None, trac
                     progress = None
             if not isinstance(progress, dict) or not isinstance(progress.get("stage"), str):
                 progress = None
+            if payload["action"] == "create_character" and progress:
+                if progress["stage"] == "training":
+                    marker = progress.get("label"), progress.get("step"), progress.get("saved")
+                    if marker != last_training:
+                        last_training, training_since = marker, time.monotonic()
+                else:
+                    last_training = training_since = None
+            if training_since is not None and time.monotonic() - training_since > 390:
+                raise TrainingStalled("LoRA sans avancée depuis 6 min 30. Arrêt de sécurité du GPU demandé.")
             event({"status": job["status"], "progress": progress})
             delay = .5 if quick else 2
             if cancel is None:
                 time.sleep(delay)
             elif cancel.wait(delay):
                 raise ValueError("Arrêt demandé")
-            job = api(key, f"{endpoint}/status/{job_id}")
+            # Un incident de lecture ne doit ni annuler ni rejouer le calcul.
+            for attempt in range(4):
+                try:
+                    job = api(key, f"{endpoint}/status/{job_id}")
+                    break
+                except OSError as exc:
+                    if attempt == 3 or (isinstance(exc, HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504)):
+                        raise
+                    event({"progress": {"stage": "reconnect", "attempt": attempt+1}})
+                    if cancel is None:
+                        time.sleep(2**attempt)
+                    elif cancel.wait(2**attempt):
+                        raise ValueError("Arrêt demandé") from exc
     except BaseException:
         try:
             api(key, f"{endpoint}/cancel/{job_id}", {})
@@ -122,7 +149,10 @@ def wait_for(api, key, endpoint, payload, event, cancel=None, account=None, trac
     output = job.get("output")
     if job["status"] != "COMPLETED" or not isinstance(output, dict) or output.get("error"):
         detail = output.get("error") if isinstance(output, dict) else None
-        raise ValueError(str(job.get("error") or detail or job["status"])[:420])
+        reason = job.get("error") or detail or job["status"]
+        if payload["action"] == "create_character" and "LoRA sans progression" in str(reason):
+            raise TrainingStalled(str(reason)[:320])
+        raise ValueError(str(reason)[:420])
     return output
 
 
@@ -165,6 +195,8 @@ def run_production(call, data, event, sources=None, root=DATA, staged=None):
         raise ValueError("Commande de production invalide")
     request = dict(data)
     who = request.pop("character_id", None)
+    if action != "create_character":
+        signature = Stock(root).check(data)
     if who:
         profile, sources = local_profile(who, root)
         request.update(trigger=profile["trigger"], voice_text=profile["voice_text"])
@@ -196,7 +228,15 @@ def run_production(call, data, event, sources=None, root=DATA, staged=None):
                 with path.open("xb") as file:
                     while file.tell() < spec["size"]:
                         pos = file.tell()
-                        result = call({"action": "download_chunk", "transfer": token, "file": name, "offset": pos})
+                        for attempt in range(3):
+                            try:
+                                result = call({"action": "download_chunk", "transfer": token, "file": name, "offset": pos})
+                                break
+                            except OSError as exc:
+                                if attempt == 2 or (isinstance(exc, HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504)):
+                                    raise
+                                event({"progress": {"stage": "reconnect", "attempt": attempt+1}})
+                                time.sleep(2**attempt)
                         block = base64.b64decode(result["data"], validate=True)
                         if (result["offset"] != pos or not 0 < len(block) <= min(CHUNK, spec["size"]-pos)
                                 or result["next"] != pos+len(block)):
@@ -213,16 +253,17 @@ def run_production(call, data, event, sources=None, root=DATA, staged=None):
                 bundle.rename(final)
             else:
                 file = bundle / next(iter(manifest))
-                final = parent / (identifier + file.suffix)
-                file.rename(final)
-        history = root / "history"
-        history.mkdir(exist_ok=True, parents=True)
-        record = {"id": identifier, "path": str(final.relative_to(root)), "action": action,
-                  "time": time.time(), "character_id": who, "prompt": data.get("prompt", ""),
-                  "options": {k: data[k] for k in ("duration", "ratio", "audio") if k in data},
-                  "metadata": exported["metadata"]}
-        (history / f"{identifier}.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+            record = {"id": identifier, "action": action, "time": time.time(), "character_id": who,
+                      "prompt": data.get("prompt", ""), "metadata": exported["metadata"],
+                      "options": {k: data[k] for k in ("duration", "ratio", "audio", "branch") if k in data}}
+            if action == "create_character":
+                record["path"] = final.relative_to(root).as_posix()
+                atomic(root / "history" / f"{identifier}.json", record)
+            else:
+                event({"progress": {"stage": "indexing"}})
+                Stock(root).ingest(file, record, data, signature, manifest[file.name]["sha256"])
         try:
+            event({"progress": {"stage": "receipt"}})
             record["purged"] = call({"action": "complete", "transfer": token, "files": manifest})["status"] == "purged"
         except (OSError, KeyError, ValueError):
             record["purged"] = False

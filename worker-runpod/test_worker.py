@@ -112,7 +112,8 @@ class WorkerTests(unittest.TestCase):
         import io
         image = io.BytesIO()
         Image.new("RGB", (320, 320), "blue").save(image, format="PNG")
-        matrix = save({"lora_A.weight": np.ones((2, 8), dtype=np.float32)})
+        matrix = save({"transformer.attn.lora_A.weight": np.ones((2, 8), dtype=np.float32),
+                       "transformer.attn.lora_B.weight": np.ones((8, 2), dtype=np.float32)})
         files = {name: base64.b64encode(value).decode() for name, value in
                  (("reference.png", image.getvalue()), ("character.safetensors", matrix))}
         with patch("production.prepare"), patch("production.server", self.client), \

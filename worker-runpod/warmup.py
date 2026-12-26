@@ -141,5 +141,13 @@ def link_hub(assets):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--boot", action="store_true")
     parser.add_argument("groups", nargs="*")
-    prepare(parser.parse_args().groups or None, lambda x: print(json.dumps(x), flush=True))
+    args = parser.parse_args()
+
+    def show(event):
+        if args.boot:
+            print("JOSIANNE_BOOT=" + str(30 + event["percent"] * 29 // 100), flush=True)
+        print(json.dumps(event), flush=True)
+
+    prepare(args.groups or None, show)

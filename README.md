@@ -4,12 +4,28 @@ Un seul endpoint Runpod de type QUEUE, sur Linux x86-64. Le code cible un A100 o
 
 ## Ouvrir le studio
 
-1. Sous Windows, double-cliquez sur [start_studio.bat](start_studio.bat). Sur Mac, ouvrez [start_studio.command](start_studio.command). Sur Mac ou Linux, [start_studio.sh](start_studio.sh) fonctionne également avec `sh start_studio.sh`. Le lanceur utilise Python 3.11 ou supérieur. S’il manque, il télécharge uv 0.9.17, vérifie l’archive en SHA-256 et installe Python 3.12 dans `studio_data/runtime`. L’interface utilise la bibliothèque standard. L’installation automatique couvre x86-64 et ARM64.
+1. Sous Windows, ouvrez [start_studio.bat](start_studio.bat). Sur Mac ou Linux, lancez [start_studio.sh](start_studio.sh). Le lanceur installe au besoin Python 3.12, crée un environnement isolé et prépare [MiniLM multilingue](https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2) dans `studio_data/runtime`. Les deux fichiers du modèle CPU sont vérifiés en SHA-256. Cette première installation requiert Internet et aucun GPU Runpod.
 2. Le navigateur ouvre [le tableau de bord local](http://127.0.0.1:8765). La bibliothèque est utilisable hors connexion. Pour produire, indiquez uniquement l’URL GitHub du dépôt et la clé API Runpod. Utilisez un dépôt de confiance contenant le projet à sa racine. Le démarrage depuis les sources exige un dépôt public, avec `worker-runpod/build/boot.sh` sur la branche par défaut. Ne publiez jamais `studio_data`, des secrets ou des fichiers personnels sur GitHub.
 3. Sélectionnez **Démarrer & Préparer le Studio**. La clé doit permettre la lecture du compte, des templates et des relevés, la gestion Serverless et les opérations sur les tâches. Le droit `catalog:read` est facultatif. Si le catalogue refuse la lecture, le studio utilise les [groupes GPU publiés par Runpod](https://docs.runpod.io/sdk/configuration/gpu-types) `AMPERE_80` et `ADA_80_PRO`, en excluant le H100 NVL. Sans tarif catalogue, le bilan utilise les relevés et le solde disponibles ou indique un montant en attente. Le studio conserve l’URL et le choix du personnage localement. Il garde la clé en mémoire jusqu’à l’arrêt. Les calculs et la préparation du worker utilisent le crédit du compte.
 4. Une fois le GPU prêt, créez un personnage avec un portrait et une description de voix ou un WAV. Les profils peuvent être écoutés, sélectionnés, renommés ou supprimés localement. Une suppression conserve les rendus déjà produits. Sélectionnez **Sans personnage** pour travailler librement.
 5. Écrivez un texte en français ou en anglais. **Améliorer mon idée** et **Générer un scénario complet** invoquent Qwen sur la même file via `generate_prompt`. Relisez le texte modifiable et conservez les titres des plans pour réutiliser le découpage. Les scénarios générés peuvent être repris depuis leur historique. Choisissez photo ou vidéo, le format et, pour une vidéo, la durée et le son. La galerie affiche les fichiers vérifiés et permet de reprendre leur texte.
-6. Utilisez **Déconnecter & Arrêter le Studio** avant de quitter. Laissez le serveur local ouvert jusqu’à confirmation. Fermer l’onglet laisse le serveur et les travaux en cours actifs. Après une coupure, relancez le studio avec le même compte pour terminer l’arrêt. Si le réseau ou les permissions empêchent la vérification, contrôlez également les workers dans la console Runpod.
+6. Utilisez **Déconnecter & Arrêter le GPU** avant de quitter. Laissez le serveur local ouvert jusqu’à confirmation. Fermer l’onglet laisse le serveur et les travaux en cours actifs. Après une coupure, relancez le studio avec le même compte pour terminer l’arrêt. Si le réseau ou les permissions empêchent la vérification, contrôlez également les workers dans la console Runpod.
+
+## Préparation locale et stocks
+
+Sélectionnez le personnage, la destination et le support avant le démarrage. **Préparer** vérifie les doublons en local. La confirmation **Démarrer & Préparer le Studio** lance ensuite la tâche choisie. Le scénariste conserve le texte saisi et produit une seule composition pour une photo ou des plans de cinq secondes pour une vidéo. Le texte original accompagne les indications de mouvement destinées à Wan. Les règles de liens de publication ne s’appliquent jamais au prompt.
+
+Chaque création vérifiée rejoint `studio_data/outputs/public_sfw/<personnage>/` ou `studio_data/outputs/exclusive_nsfw/<personnage>/`. Sans profil, le dossier est `sans_personnage`. La fiche adjacente porte le suffixe `.meta.json` après l’extension du média. Elle contient titre, description, ambiance, prompt, empreinte et décision de diffusion. La branche exclusive est irréversible pour ce média. Une note ambiguë, une fiche incomplète ou un contrôle qualité non concluant interdisent la diffusion. Qwen évalue les prises pendant la création, sur un échantillon de quatre images par plan vidéo. Cette classification peut se tromper. Vérifiez le rendu avant toute publication.
+
+Le registre `studio_data/dedup_registry.json` conserve les empreintes des fichiers et les vecteurs des scénarios, y compris après publication. Le seuil de similarité cosinus vaut 0,88. Il peut manquer une reformulation ou rapprocher deux idées distinctes. Les anciens rendus à la racine restent consultables hors stock. Le serveur suit les deux branches localement toutes les dix secondes. Les cartes de stock vide proposent une idée préparée sur CPU. Les alertes navigateur nécessitent l’onglet ouvert et l’autorisation des notifications.
+
+La veille consulte le compagnon et les propriétés du fichier, sans ouvrir les images ni les vidéos. [biolink_manager.py](local-studio/biolink_manager.py) réserve uniquement un média public du personnage attendu et vérifie son SHA-256. Le pseudo Beacons doit correspondre à un compte existant. Les liens directs sont remplacés dans la légende de diffusion uniquement. Une réservation reste bloquée en cas d’envoi incertain. Cette étape ne connecte aucun compte social et ne publie rien.
+
+## Suivi et garde-fous
+
+Le tableau interroge le serveur local toutes les deux secondes. Un signal du worker indique son activité toutes les dix secondes pendant une opération longue. Les étapes du moteur, les octets et les compteurs d’échantillonnage mesurent les avancées. Le journal `studio_data/sessions/*.jsonl` garde les mesures. Le solde est relu toutes les trente secondes. La variation inclut les éventuelles autres tâches du compte et les délais de facturation. Une absence de mesure ne signifie pas une utilisation nulle.
+
+Le LoRA conserve deux sauvegardes intermédiaires, espacées de 100 étapes. Un incident contrôlé permet de récupérer la plus récente dont les paires de matrices sont compatibles, finies et non nulles. Le profil signale une récupération partielle. L’arrêt manuel, la perte du worker ou un échec avant la première sauvegarde peuvent empêcher toute récupération. Le moteur interrompt l’entraînement après 300 secondes sans progrès mesurable. Le PC demande l’arrêt du GPU en cas de blocage déclaré sans sauvegarde ou après 390 secondes de stagnation observée pendant l’entraînement. Ces garde-fous supposent un serveur local actif et une connexion disponible. Les autres étapes ont leurs propres délais.
 
 ## Déploiement et progression
 
@@ -50,7 +66,7 @@ Les tests CPU couvrent le scénario, les seuils de qualité, la reprise des bloc
 
 ## Cache et confidentialité
 
-Le build ne télécharge pas les poids du manifeste. `warmup` les installe dans `/tmp/models`, avec quatre téléchargements simultanés et jusqu’à quatre connexions aria2c par gros fichier. Les poids LFS sont vérifiés en SHA-256. Les petits objets Git sont vérifiés par leur empreinte de blob. Les bibliothèques Hugging Face utilisent ensuite le cache hors connexion. Aucun jeton Hugging Face n’est demandé.
+Le build ne télécharge pas les poids du manifeste. Au démarrage, seuls les 6,04 Go de Qwen sont requis. Depuis les sources GitHub, le téléchargement se déroule en parallèle avec l’installation des moteurs. Les tâches suivantes préparent leurs propres modèles dans `/tmp/models`, avec quatre téléchargements simultanés et jusqu’à quatre connexions aria2c par gros fichier. Les poids LFS sont vérifiés en SHA-256. Les petits objets Git sont vérifiés par leur empreinte de blob. Aucun jeton Hugging Face n’est demandé.
 
 Le cache complet occupe environ 79,98 Go décimaux. Le disque doit aussi contenir les médias de travail. Le premier téléchargement sur le GPU est facturable et recommence si le worker est remplacé. Qwen est chargé en VRAM au démarrage. Les autres moteurs sont chargés par phase et libérés après utilisation. Les processus audio utilisent un dossier temporaire propre au rendu. Qwen est arrêté après une production pour libérer son contexte. Les fichiers de modèles restent en cache jusqu’à la destruction du worker.
 
@@ -121,6 +137,8 @@ python -m unittest discover -s worker-runpod/tests -v
 cd worker-runpod
 python -m unittest test_worker -v
 cd ..
+python -m pip install -r local-studio/requirements-cpu.txt
+python local-studio/semantic.py
 python -m unittest discover -s local-studio -v
 python worker-runpod/build/probe.py
 docker build --platform linux/amd64 -t josianne:stage3 -f worker-runpod/Dockerfile .

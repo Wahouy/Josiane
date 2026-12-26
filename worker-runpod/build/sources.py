@@ -48,10 +48,33 @@ def configure_flux_adapter(file):
     replace(file, "\n" + prefix + call, "".join("\n" + prefix + line for line in fixed))
 
 
+def configure_training_progress(file):
+    """Repères indépendants de tqdm, sans transmettre les données d'entraînement."""
+    for anchor, phase in (
+        ("        self.sd.load_model()", "model"),
+        ("        self.before_dataset_load()", "dataset"),
+        ("        self.hook_before_train_loop()", "first_batch"),
+        ("            self.save()", "final"),
+    ):
+        indent = anchor[:len(anchor) - len(anchor.lstrip())]
+        replace(file, "\n" + anchor + "\n",
+                f'\n{indent}print("JOSIANNE_PHASE={phase}", flush=True)\n{anchor}\n')
+    # La boucle est indexée à partir de zéro, et sauvegarde après le calcul du lot.
+    replace(file, "self.step_num % self.save_config.save_every == 0",
+            "(step + 1) % self.save_config.save_every == 0 and step + 1 < self.train_config.steps")
+    replace(file, "                        self.save(self.step_num)\n",
+            '                        self.save(step + 1)\n'
+            '                        print(f"JOSIANNE_SAVED={step + 1}", flush=True)\n')
+    replace(file, "                self.step_num = step + 1\n",
+            '                self.step_num = step + 1\n'
+            '                print(f"JOSIANNE_STEP={self.step_num}", flush=True)\n')
+
+
 if __name__ == "__main__":
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(checkout, REPOS))
     configure_flux_adapter("/opt/ai-toolkit/toolkit/stable_diffusion_model.py")
+    configure_training_progress("/opt/ai-toolkit/jobs/process/BaseSDTrainProcess.py")
     # Refus explicite si PuLID ne détecte pas de visage. Ne pas entraîner une identité arbitraire.
     replace("/opt/pulid/pulidflux.py", 'logging.warning("PuLID warning: No faces detected in any of the given images, returning unmodified model.")',
             'raise ValueError("Aucun visage exploitable dans la référence")')

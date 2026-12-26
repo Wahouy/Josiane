@@ -9,6 +9,7 @@ import time
 import secrets
 
 from production_client import local_profile, PROFILES
+from stock_and_dedup import Stock, PUBLIC
 
 
 def read(path, fallback=None):
@@ -27,7 +28,7 @@ def save(path, data):
 
 
 def media(root, path):
-    if not re.fullmatch(r"/media/(outputs/[a-f0-9]{32}\.(mp4|png)|characters/[a-f0-9]{32}/(reference\.png|voice\.wav))", path):
+    if not re.fullmatch(r"/media/(outputs/(?:(?:public_sfw|exclusive_nsfw)/(?:[a-f0-9]{32}|sans_personnage)/)?[a-f0-9]{32}\.(mp4|png)|characters/[a-f0-9]{32}/(reference\.png|voice\.wav))", path):
         raise ValueError("Média inconnu")
     out = root / path[7:]
     if out.resolve() != root.resolve() / path[7:] or out.is_symlink() or not out.is_file():
@@ -49,7 +50,8 @@ class Library:
         uid = secrets.token_hex(16)
         item = dict(id=uid, action="generate_prompt", time=time.time(), mode=data["mode"],
                     idea=data.get("prompt", ""), prompt=result["prompt"], duration=data.get("duration", 10),
-                    ratio=data.get("ratio", "16:9"), shots=result["shots"])
+                    ratio=data.get("ratio", "16:9"), resource=data.get("resource", "video"),
+                    branch=data.get("branch", PUBLIC), shots=result["shots"])
         save(self.root / "history" / (uid + ".json"), item)
 
     def edit(self, data):
@@ -84,22 +86,30 @@ class Library:
                 profile, files = local_profile(who, self.root)
                 if not all(path.is_file() for path in files.values()):
                     raise ValueError()
-                characters.append(dict(id=who, name=profile["name"]))
+                person = dict(id=who, name=profile["name"])
+                if (profile.get("training") or {}).get("partial"):
+                    person["training"] = profile["training"]
+                characters.append(person)
             except (OSError, KeyError, ValueError, TypeError):
                 damaged += 1
         for file in (self.root / "history").glob("*.json"):
             try:
                 item = read(file)
                 if item["action"] == "generate_prompt":
-                    scripts.append({k: item[k] for k in ("id", "time", "prompt", "ratio", "duration")})
+                    scripts.append({k: item.get(k) for k in ("id", "time", "prompt", "ratio", "duration", "resource", "branch")})
                 elif item["action"] in ("photo", "video"):
                     link = "/media/" + item["path"].replace("\\", "/")
                     media(self.root, link)
                     history.append(dict(url=link, **{k: item.get(k) for k in
-                                   ("id", "prompt", "action", "time", "options", "character_id")}))
+                                   ("id", "prompt", "action", "time", "options", "character_id", "branch", "approved")}))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 damaged += 1
-        return dict(characters=sorted(characters, key=lambda x: x["name"].casefold()),
+        try:
+            stocks = Stock(self.root).inventory(self.prefs.get("selected"))
+        except (ValueError, KeyError, TypeError, OSError, AttributeError):
+            stocks = None
+            damaged += 1
+        return dict(stocks=stocks, characters=sorted(characters, key=lambda x: x["name"].casefold()),
                     scripts=sorted(scripts, key=lambda x: x["time"], reverse=True),
                     history=sorted(history, key=lambda x: x["time"], reverse=True),
                     damaged=damaged, **self.prefs)

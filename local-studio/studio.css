@@ -96,6 +96,17 @@ dd{text-align:right;font-variant-numeric:tabular-nums}
   .grid{grid-template-columns:1.3fr 1fr}.settings{gap:12px;grid-template-columns:1fr 1fr}
   .settings>div,.sound,#generate{grid-column:1/-1}
 }
+.destinations{margin-bottom:16px;gap:12px}
+#meter{margin-bottom:14px;display:grid;grid-template-columns:1.75fr repeat(4,1fr);gap:10px;padding:14px 18px;font-size:14px;font-variant-numeric:tabular-nums}
+#meter small{display:block;margin-bottom:4px}
+#meter p{grid-column:1/-1}
+#meter.alert{border-color:var(--red)}
+#meter.alert p{color:var(--red)}
+@media(max-width:900px){#meter{grid-template-columns:1fr 1fr}#meter div:first-child{grid-column:1/-1}}
+.destinations select{max-width:65%;width:auto}
+#stocks .row{margin-top:12px;gap:8px;flex-wrap:wrap;font-size:13px}
+#stocks button{white-space:normal;text-align:left}
+#step{overflow-wrap:anywhere}
 @media(max-width:860px){
   .grid{grid-template-columns:1fr}.intro,header{flex-wrap:wrap}
   #stop{margin-left:auto}.brand{font-size:26px}

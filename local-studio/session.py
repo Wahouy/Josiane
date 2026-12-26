@@ -6,7 +6,9 @@ import time
 
 import cloud
 from library import Library, read, save
-from production_client import DATA, create_character, local_profile, run_production, stage_files, wait_for
+from stock_and_dedup import Stock
+from telemetry import Monitor
+from production_client import DATA, TrainingStalled, create_character, local_profile, run_production, stage_files, wait_for
 
 
 def optional(fn, *args):
@@ -18,6 +20,7 @@ def optional(fn, *args):
 class Session:
     def __init__(self, root=DATA):
         self.lib = Library(root)
+        self.monitor = Monitor(root)
         self.root = root
         self.marker = root / "active.json"
         self.last = read(root / "last.json")
@@ -41,6 +44,7 @@ class Session:
     def emit(self, event):
         last = self.events.copy()
         if not last or last[-1]["event"] != event:
+            self.monitor.receive(event)
             self.events.append(dict(time=time.time(), event=event))
             if self.writer:
                 with suppress(OSError):
@@ -72,14 +76,22 @@ class Session:
                     worker = max(candidates, key=lambda w: (w["status"] == "RUNNING", w.get("uptimeSeconds") or 0))
                     r.watch(worker["id"], self.cancel)
             if 0 < r.boot < 100:
-                return self.report("install", percent=r.boot)
+                phase = ("Préparation du système" if r.boot < 30 else
+                         "Qwen et dépendances en parallèle" if r.boot < 60 else
+                         "Installation des moteurs" if r.boot < 90 else "Contrôle des graphes ComfyUI")
+                return self.report("install", percent=r.boot, label=phase)
         self.emit(event)
 
     def call(self, payload):
         if self.cancel.is_set():
             raise ValueError("Arrêt demandé")
         r = self.remote
-        return wait_for(cloud.api, r.key, r.jobs, payload, self.progress, self.cancel, self.account, self.track)
+        try:
+            return wait_for(cloud.api, r.key, r.jobs, payload, self.progress, self.cancel, self.account, self.track)
+        except TrainingStalled:
+            self.cancel.set()
+            self.finish(skip_purge=True)
+            raise
 
     def start(self, data):
         if self.remote or self.info:
@@ -102,6 +114,7 @@ class Session:
                          endpoint=r.id, name=r.name, photo=0, video=0, jobMs=0)
         try:
             save(self.marker, self.info)
+            self.monitor.begin(r, self.info)
             r.deploy(existing, self.report, self.cancel)
             self.info["endpoint"] = r.id
             save(self.marker, self.info)
@@ -117,7 +130,7 @@ class Session:
                     r.id = cloud.identifier(created["id"])
                     self.info["endpoint"] = r.id
             if r.id:
-                self.finish()
+                self.finish(skip_purge=self.cancel.is_set())
             else:
                 self.clear()
             raise
@@ -179,6 +192,11 @@ class Session:
             if self.stopping.locked():
                 raise ValueError("Arrêt en cours")
             self.cancel.clear()
+            if op == "stock_idea":
+                return {"prompt": Stock(self.root).idea(data["branch"], data["resource"])}
+            if op == "preflight":
+                Stock(self.root).check(data)
+                return {"status": "unique"}
             if op == "start":
                 return self.start(data)
             if op in ("rename", "select", "delete"):
@@ -192,6 +210,9 @@ class Session:
                 return {"status": "saved"}
             if op not in ("generate_prompt", "create_character", "photo", "video") or not self.ready:
                 raise ValueError("Sélectionnez une action valide et démarrez le studio")
+            if op in ("photo", "video"):
+                self.report("dedup")
+                Stock(self.root).check(data)
             self.ensure_worker()
             if op == "generate_prompt":
                 result = self.call(data)
@@ -212,7 +233,14 @@ class Session:
             if not result["purged"]:
                 self.report("purge_pending")
             return result
+        except Exception as error:
+            if self.ready and not self.cancel.is_set():
+                self.monitor.receive({"progress": {"stage": "failed", "error_type": type(error).__name__}})
+            raise
         finally:
+            if self.ready and not self.cancel.is_set() and op in ("generate_prompt", "create_character", "photo", "video"):
+                if self.monitor.snapshot().get("stage") != "failed":
+                    self.report("idle")
             self.writer = None
             self.lock.release()
 
@@ -220,6 +248,7 @@ class Session:
         if not self.stopping.acquire(False):
             raise ValueError("Arrêt déjà en cours")
         try:
+            interrupted = self.lock.locked()
             self.cancel.set()
             with self.lock:
                 self.writer = writer
@@ -248,13 +277,13 @@ class Session:
                         else:
                             self.clear()
                             return {"status": "offline"}
-                    return self.finish()
+                    return self.finish(skip_purge=interrupted)
                 finally:
                     self.writer = None
         finally:
             self.stopping.release()
 
-    def finish(self):
+    def finish(self, skip_purge=False):
         self.ready = False
         r = self.remote
         info = self.info
@@ -264,7 +293,7 @@ class Session:
             optional(cloud.api, r.key, r.jobs + "/cancel/" + job, {})
         workers = optional(r.workers)
         purge = "cold" if workers and not workers.get("workers", [None]) else "unconfirmed"
-        if workers and any(w.get("status") in ("IDLE", "RUNNING") for w in workers.get("workers", [])):
+        if not skip_purge and workers and any(w.get("status") in ("IDLE", "RUNNING") for w in workers.get("workers", [])):
             result = optional(wait_for, cloud.api, r.key, r.jobs, {"action": "purge"}, self.emit, None, self.account)
             if result and result.get("status") == "released":
                 purge = "released"
@@ -326,6 +355,7 @@ class Session:
         self.report("reconcile")
 
     def clear(self):
+        self.monitor.close()
         self.cancel.set()
         self.remote.key = ""
         self.remote = self.info = self.staged = None

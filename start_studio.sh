@@ -40,4 +40,22 @@ if ! valid_python "$python"; then
         valid_python "$python"
     fi
 fi
+if [ "$python" = python3 ]; then
+    python3 -m venv "$runtime/unix"
+    python="$runtime/unix/bin/python"
+fi
+stamp="$runtime/minilm/installed"
+requirements="$base/local-studio/requirements-cpu.txt"
+semantic="$base/local-studio/semantic.py"
+signature="$(cksum "$requirements" "$semantic")"
+if [ ! -s "$runtime/minilm/model_quantized.onnx" ] || [ ! -s "$runtime/minilm/tokenizer.json" ] ||
+   [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$signature" ]; then
+    if [ -x "$runtime/uv" ]; then
+        "$runtime/uv" pip install --python "$python" --only-binary=:all: -r "$requirements"
+    else
+        "$python" -m pip install --only-binary=:all: -r "$requirements"
+    fi
+    "$python" "$semantic"
+    printf '%s\n' "$signature" > "$stamp"
+fi
 exec "$python" "$base/local-studio/studio.py"

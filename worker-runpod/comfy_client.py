@@ -39,6 +39,8 @@ def graph(name, prompt="", vertical=False, seed=None):
 
 
 class Comfy:
+    report = None
+
     def __init__(self, base, output):
         self.base = base
         self.output = output
@@ -53,12 +55,55 @@ class Comfy:
             raise RuntimeError(f"ComfyUI {exc.code}: {exc.read(2048).decode(errors='replace')}") from exc
 
     def execute(self, nodes, timeout=2400):
-        prompt_id = self.request("/prompt", {"prompt": nodes})["prompt_id"]
+        # Un échec du canal de suivi ne doit jamais provoquer un second rendu.
+        with contextlib.ExitStack() as stack:
+            request = {"prompt": nodes}
+            channel = None
+            if self.report:
+                try:
+                    from websockets.sync.client import connect
+                    client_id = secrets.token_hex(16)
+                    channel = stack.enter_context(connect(
+                        self.base.replace("http://", "ws://") + "/ws?clientId=" + client_id,
+                        proxy=None, open_timeout=3, close_timeout=1, max_size=8 << 20))
+                    request["client_id"] = client_id
+                except Exception:
+                    channel = None
+            prompt_id = self.request("/prompt", request)["prompt_id"]
+            return self.wait(prompt_id, nodes, timeout, channel)
+
+    def wait(self, prompt_id, nodes, timeout, channel):
         deadline = time.monotonic() + timeout
+        last = 0
         while time.monotonic() < deadline:
+            if channel:
+                until = time.monotonic() + 1
+                while time.monotonic() < until:
+                    try:
+                        raw = channel.recv(timeout=max(0, until-time.monotonic()))
+                    except TimeoutError:
+                        break
+                    except Exception:
+                        channel = None
+                        break
+                    if not isinstance(raw, str):
+                        continue
+                    message = json.loads(raw)
+                    details = message.get("data") or {}
+                    if details.get("prompt_id") != prompt_id:
+                        continue
+                    node = nodes.get(str(details.get("node")))
+                    if not node or message.get("type") not in ("executing", "progress"):
+                        continue
+                    now = time.monotonic()
+                    if now - last >= 1:
+                        last = now
+                        self.report(dict(stage="comfy", node=node["class_type"],
+                                         sample=details.get("value"), samples=details.get("max")))
             history = self.request(f"/history/{prompt_id}").get(prompt_id)
             if not history:
-                time.sleep(0.75)
+                if not channel:
+                    time.sleep(0.75)
                 continue
             if history["status"]["status_str"] != "success":
                 for kind, details in history["status"]["messages"]:

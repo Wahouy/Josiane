@@ -9,7 +9,7 @@ import editing
 import vision
 from comfy_client import graph, server
 from director import director, validate_request, render, FIELDS
-from train_lora import normalize, train
+from train_lora import normalize, train, validate_lora
 from warmup import prepare
 
 
@@ -40,7 +40,8 @@ def storyboard(data, idea, duration, ratio):
                 shots.append(shot)
         if len(shots) == duration//5 == len(blocks)-1 and all(set(s) == set(FIELDS) for s in shots):
             return render(json.dumps({"shots": shots}), duration, idea)["shots"]
-    return director.generate(dict(prompt=idea, duration=duration, ratio=ratio, mode="improve"))["shots"]
+    return director.generate(dict(prompt=idea, duration=duration, ratio=ratio, mode="improve",
+                                  resource="video", branch=data.get("branch", "public_sfw")))["shots"]
 
 
 def profile_input(folder, data):
@@ -51,10 +52,7 @@ def profile_input(folder, data):
     if not (reference.is_file() and lora.is_file() and isinstance(trigger, str)
             and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]{2,31}", trigger)):
         raise ValueError("Le profil requiert une photo de référence, un LoRA et son mot déclencheur")
-    from safetensors import safe_open
-    with safe_open(lora, framework="np") as handle:
-        if not any("lora" in k.lower() for k in handle.keys()):
-            raise ValueError("Aucun tenseur LoRA")
+    validate_lora(lora)
     portrait = folder / "identity.png"
     normalize(reference, portrait)
     (folder / "loras").mkdir(exist_ok=True)
@@ -92,13 +90,18 @@ def create_character(folder, data, report):
         raise ValueError("Un nouveau personnage ne doit pas contenir un LoRA préexistant")
     normalize(source, folder / "normalized.png")
     (folder / "normalized.png").replace(source)
-    prepare({"flux", "identity", "voice", "director"}, report)
+    groups = {"flux", "identity", "director"}
+    if not (folder / "voice.wav").is_file() or not str(data.get("voice_text", "")).strip():
+        groups.add("voice")
+    prepare(groups, report)
     transcript = voice_reference(folder, data, report)
     director.stop()
     weights = folder / "character.safetensors"
     result = train(source, weights, report=report)
     info = {"name": name.strip(), "trigger": result["trigger"], "voice_text": transcript,
             "model": "FLUX.1-schnell", "format": 1}
+    if "training" in result:
+        info["training"] = result["training"]
     profile = folder / "profile.json"
     profile.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     return [profile, source, folder / "voice.wav", weights], info
@@ -119,6 +122,7 @@ def take(client, folder, index, brief, plan, reference, trigger, vertical, video
     base_seed = secrets.randbits(30)
     for attempt in range(1, 4):
         seed = base_seed + attempt
+        client.report = lambda event: report(dict(event, shot=index+1, attempt=attempt))
         report({"stage": "keyframe", "shot": index+1, "attempt": attempt, "seed": seed})
         text = f"{trigger} person. " if trigger else ""
         text += plan["still"] + correction
@@ -133,13 +137,14 @@ def take(client, folder, index, brief, plan, reference, trigger, vertical, video
             report({"stage": "animation", "shot": index+1, "attempt": attempt})
             key = f"start_{index}_{attempt}.png"
             shutil.copyfile(frame, folder / "input" / key)
-            motion = graph("wan22_i2v", plan["motion"] + correction, vertical, seed)
+            motion = graph("wan22_i2v", plan["motion"] + correction + "\n" + brief["original"], vertical, seed)
             motion["1"]["inputs"]["image"] = key
             candidate = client.execute(motion)
             samples = editing.four_frames(candidate, folder / "review")
         else:
             candidate = frame
             samples = [candidate]
+        report({"stage": "inspection", "shot": index+1, "attempt": attempt})
         review = vision.evaluate(brief, reference, samples)
         score, approved = grade(review)
         record = {"shot": index+1, "attempt": attempt, "seed": seed, "score": score,
@@ -179,6 +184,7 @@ def postproduce(folder, clips, shots, plans, audio, data, report):
                 if not line:
                     continue
                 report({"stage": "lipsync", "shot": i+1})
+                client.report = lambda event: report(dict(event, shot=i+1))
                 voices[i] = folder / f"dialogue{i}.wav"
                 shutil.copyfile(clips[i], folder / "input" / f"shot{i}.mp4")
                 shutil.copyfile(voices[i], folder / "input" / f"voice{i}.wav")
@@ -203,6 +209,15 @@ def postproduce(folder, clips, shots, plans, audio, data, report):
     return final, editing.mix(folder, voices, effects, music)
 
 
+def editorial(qa):
+    chosen = [shot["attempts"][shot["selected"]-1]["review"] for shot in qa]
+    ratings = {r.get("rating", "review") for r in chosen}
+    rating = "review" if ratings - {"public", "exclusive"} else ("exclusive" if "exclusive" in ratings else "public")
+    return dict(rating=rating, title=chosen[0].get("title", "")[:180],
+                description=" ".join(r.get("description", "")[:500] for r in chosen),
+                mood=", ".join(dict.fromkeys(r.get("mood", "")[:120] for r in chosen)))
+
+
 def produce(folder, data, report):
     idea, duration, ratio, audio = prompt_options(data)
     video = data["action"] == "video"
@@ -222,16 +237,16 @@ def produce(folder, data, report):
     with server(folder) as client:
         for i, shot in enumerate(shots):
             report({"stage": "direction", "shot": i+1, "count": len(shots)})
-            brief = {"shot": shot, "ratio": ratio}
+            brief = {"shot": shot, "ratio": ratio, "branch": data.get("branch", "public_sfw")}
             if video:
                 brief["continuity"] = [s["action"] for s in shots]
-                brief["original"] = idea[:1800]
+                brief["original"] = idea
             plan = vision.optimize(brief, ratio, reference)
             path, review = take(client, folder, i, brief, plan, reference, trigger, vertical, video, report)
             plans.append(plan)
             clips.append(path)
             qa.append(review)
-    metadata = {"ratio": ratio, "quality": qa, "shots": shots, "directions": plans}
+    metadata = {"ratio": ratio, "quality": qa, "shots": shots, "directions": plans, "editorial": editorial(qa)}
     if not video:
         return clips, metadata
     clips, master = postproduce(folder, clips, shots, plans, audio, data, report)

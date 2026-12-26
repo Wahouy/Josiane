@@ -2,7 +2,12 @@
 const $ = id => document.getElementById(id);
 let state = {}, working = false, stopping = false, mode = "video", previous, current, picked;
 let first = true, requestId = 0;
+const destinations = {public_sfw:"Réseaux", exclusive_nsfw:"Exclusif"};
+let queued = null, stockKey = "";
 const labels = {
+  indexing:"Enregistrement du média et de sa fiche", receipt:"Confirmation du transfert et purge", idle:"Tâche terminée", failed:"Échec de la tâche",
+  starting:"Lancement du moteur", comfy:"Calcul ComfyUI", inspection:"Examen visuel Qwen",
+  dedup:"Comparaison des scénarios sur le PC", reconnect:"Reconnexion au suivi Runpod", recovered:"LoRA partiel récupéré",
   catalog:"Vérification des GPU Serverless", known_pools:"Catalogue restreint · groupes Runpod H100 et A100 de 80 Go",
   templates:"Recherche du modèle Serverless", hub_search:"Recherche de l’image dans le Hub Runpod",
   balance:"Lecture du solde initial", search:"Recherche du studio", github:"Vérification du dépôt GitHub public",
@@ -39,6 +44,41 @@ function tick() {
   $("timer").hidden = !state.session;
   if (state.session) $("timer").textContent = clock(Date.now()/1000 - state.session.start);
 }
+let measuring = false;
+async function monitor() {
+  if (measuring) return;
+  if (!state.session && !working && !stopping) { $("meter").hidden = true; return; }
+  measuring = true;
+  try {
+    const response = await fetch("/monitor");
+    if (!response.ok) throw new Error();
+    const m = await response.json();
+    $("meter").hidden = !m.active;
+    if (!m.active) return;
+    const p = m.progress || {};
+    const age = Math.max(0, Math.floor(m.now - (m.advanced || m.start)));
+    const signal = Math.floor(m.now - m.signal);
+    const quiet = age >= 90 && (state.busy || working || stopping);
+    $("phase").textContent = (p.phase || p.node || labels[m.stage] || (m.stage === "IN_QUEUE" ? "File GPU" : "Connexion")) +
+      " · " + clock(m.now - (m.since || m.start));
+    $("activity").textContent = age + " s";
+    $("load").textContent = m.now - m.sampled < 25 ? m.gpu + " % · " + (m.vram/1024).toFixed(1) + " Gio" : "Non mesuré";
+    $("cost").textContent = money(m.spent) + " provisoire";
+    $("balance").textContent = money(m.balance) + " · il y a " + Math.floor(m.now-m.measured) + " s";
+    $("meter").classList.toggle("alert",Boolean(quiet || m.disk_error));
+    $("health").textContent = [
+      m.disk_error ? "Journal local inaccessible." : "",
+      quiet ? "Aucune avancée mesurable depuis " + age + " s. Vérifiez le GPU et le journal." : "",
+      Number.isFinite(signal) ? "Dernier signal du worker il y a " + Math.max(0, signal) + " s." : "",
+      "Le solde peut être retardé et inclure d’autres tâches."
+    ].filter(Boolean).join(" ");
+  } catch {
+    $("meter").hidden = false;
+    $("meter").classList.add("alert");
+    for (const id of ["phase","activity","load","cost","balance"]) $(id).textContent = "—";
+    $("health").textContent = "Suivi local indisponible. Vérifiez la console Runpod.";
+  } finally { measuring = false; }
+}
 function log(text, date = new Date()) {
   const box = $("logs");
   if (box.lastChild?.lastChild?.textContent === text) return;
@@ -55,7 +95,17 @@ function progress(event, time) {
   if (p.stage === "resuming") bits.push(p.elapsed + " s écoulées · délai maximal " + p.limit + " s");
   if (p.stage === "download") bits.push((p.bytes / 1e9).toFixed(2) + " / " + (p.total / 1e9).toFixed(2) + " Go");
   if (p.index) bits.push(p.index + "/" + p.total);
-  if (p.steps) bits.push((Number.isInteger(p.step) ? p.step + "/" : "") + p.steps + " étapes");
+  if (p.node) bits.push(p.node);
+  if (p.samples) bits.push(p.sample + "/" + p.samples);
+  if (p.steps && Number.isInteger(p.step)) bits.push(p.step + "/" + p.steps + " étapes");
+  if (p.stage === "training") {
+    if (p.saved) bits.push("sauvegarde " + p.saved);
+    if (Number.isFinite(p.gpu)) bits.push("GPU " + p.gpu + " % · " + p.vram + " Mio");
+    if (p.elapsed) bits.push(clock(p.elapsed));
+    if (p.idle >= 15) bits.push("aucune avancée depuis " + p.idle + " s");
+    if (p.idle >= 90) bits.push("Blocage possible · arrêt de l’entraînement à 300 s sans progrès", p.trace || "");
+  }
+  if (p.stage === "cached" && p.files) bits.push(p.reused + "/" + p.files + " fichiers réutilisés");
   if (p.shot) bits.push("plan " + p.shot);
   if (p.attempt) bits.push("essai " + p.attempt + "/3");
   if (Number.isFinite(p.score)) bits.push(p.score + "/100");
@@ -68,7 +118,7 @@ function progress(event, time) {
 }
 function controls() {
   const busy = working || stopping || state.busy || state.stopping;
-  const locked = !state.ready || busy;
+  const locked = busy || state.recovery || state.connected && !state.ready;
   const pending = state.connected && !state.ready;
   $("start").hidden = state.connected;
   $("start").disabled = !!busy;
@@ -81,6 +131,9 @@ function controls() {
   $("stop").disabled = stopping || state.stopping || !(state.connected || state.recovery || working === "start");
   $("recap").hidden = !state.last || !!busy;
   for (const id of ["improve","full","generate","new"]) $(id).disabled = !!locked;
+  $("branch").disabled = !!busy;
+  $("generate").textContent = state.ready ? "Générer ↗" : "Préparer ↗";
+  for (const button of $("stocks").querySelectorAll("button")) button.disabled = !!busy;
   for (const id of ["rename","delete","ratio","undo","reuse","scripts"]) $(id).disabled = !!busy;
   for (const el of document.querySelectorAll("#media button,#cast button")) el.disabled = !!busy;
   $("prompt").readOnly = !!busy;
@@ -101,7 +154,8 @@ function profiles() {
       photo.src = "/media/characters/" + person.id + "/reference.png";
       btn.append(photo);
     }
-    btn.append(node("span", person.name));
+    const partial = person.training;
+    btn.append(node("span", person.name + (partial ? " · LoRA partiel " + partial.step + "/" + partial.steps : "")));
     btn.onclick = () => {
       if (person.id !== (active?.id || null)) submit({action:"select",character_id:person.id});
     };
@@ -124,7 +178,7 @@ function preview(item) {
   $(video ? "movie" : "image").src = item.url;
   $("empty").hidden = true;
   $("details").hidden = false;
-  $("caption").textContent = item.prompt;
+  $("caption").textContent = (item.branch ? destinations[item.branch] + (item.approved ? "" : " · À vérifier") + " · " : "") + item.prompt;
   $("download").href = item.url;
   $("format").textContent = [item.options?.ratio, video ? "MP4" : "PNG"].filter(Boolean).join(" · ");
   for (const b of $("gallery").children) b.setAttribute("aria-pressed", String(b.dataset.id === item.id));
@@ -152,9 +206,9 @@ function gallery() {
     picked = null;
   } else list.append(node("p","Aucun rendu enregistré pour le moment."));
 }
-function summary(result) {
-  const money = (v, unit="USD") => v == null ? "En attente" :
+const money = (v, unit="USD") => v == null ? "En attente" :
     v.toLocaleString("fr-FR",{style:"currency",currency:unit,maximumFractionDigits:5});
+function summary(result) {
   const rows = [
     ["Début",new Date(result.start*1000).toLocaleString("fr-FR")],
     ["Durée de session",clock(result.elapsed)],["Photos / Vidéos",result.photo + " / " + result.video],
@@ -176,15 +230,68 @@ function summary(result) {
     (result.purge === "unconfirmed" ? "\nLa purge applicative n’a pas été confirmée." : "");
   $("summary").showModal();
 }
-function login() {
+function login(task = null) {
+  queued = task;
   $("repo").value = state.repo || "";
   $("key").value = "";
   $("welcome").textContent = state.recovery ? "Vérifier l’arrêt" : "Ouvrir le studio";
   $("launch").textContent = state.recovery ? "Arrêter la session précédente" : "Démarrer & Préparer le Studio";
   $("explain").textContent = state.recovery ? "Une session a été interrompue. Reconnectez le même compte pour vérifier et arrêter son endpoint." :
     "Un seul GPU Runpod à la demande. Les personnages et les rendus restent enregistrés sur cet ordinateur.";
+  if (task) {
+    const taskLabel = {create_character:"créer le personnage",photo:"générer la photo",video:"générer la vidéo",generate_prompt:"écrire le scénario"};
+    $("explain").textContent = "Le GPU démarrera pour " + taskLabel[task.action] + ". La tâche sera lancée automatiquement après préparation.";
+  }
   $("connect").showModal();
 }
+function stocks() {
+  const list = $("stocks");
+  const next = JSON.stringify([state.selected, state.stocks]);
+  if (next === stockKey) return;
+  stockKey = next;
+  list.replaceChildren();
+  if (!state.stocks) {
+    list.append(node("p","Registre indisponible. Vérifiez la bibliothèque locale."));
+    return;
+  }
+  const empty = [];
+  for (const [key,label] of Object.entries(destinations)) {
+    const count = state.stocks[key];
+    const row = node("div");
+    row.className = "row";
+    row.append(node("span",label + " · " + count));
+    if (!count) {
+      empty.push(label);
+      const b = node("button","Relancer la production (Branche vide)");
+      b.onclick = async () => {
+        try {
+          const result = await post({action:"stock_idea",branch:key,resource:mode});
+          $("branch").value = key;
+          setText(result.prompt);
+          $("prompt").focus();
+          notice("Idée préparée sur ce PC · " + label + ". Relisez-la avant de générer.");
+        } catch (e) { notice(e.message,true); }
+      };
+      row.append(b);
+    }
+    list.append(row);
+  }
+  const alertKey = "stock-" + (state.selected || "studio");
+  if (empty.length && "Notification" in window && Notification.permission === "granted" &&
+      localStorage.getItem(alertKey) !== empty.join()) {
+    new Notification("Josianne · Branche vide",{body:empty.join(" et "),tag:alertKey});
+  }
+  localStorage.setItem(alertKey,empty.join());
+}
+$("alerts").hidden = !("Notification" in window) || Notification.permission !== "default";
+$("alerts").onclick = async () => {
+  const enabled = await Notification.requestPermission() === "granted";
+  $("alerts").hidden = true;
+  localStorage.removeItem("stock-" + (state.selected || "studio"));
+  stockKey = "";
+  stocks();
+  notice(enabled ? "Alertes du navigateur activées." : "Les alertes restent visibles dans le studio.");
+};
 async function refresh() {
   const id = ++requestId;
   const response = await fetch("/state");
@@ -197,6 +304,7 @@ async function refresh() {
   const scriptsChanged = changed("scripts");
   const logChanged = changed("logs");
   state = next;
+  stocks();
   if (castChanged) profiles();
   if (galleryChanged) gallery();
   if (scriptsChanged) {
@@ -205,7 +313,8 @@ async function refresh() {
     list.replaceChildren(new Option("Reprendre un scénario enregistré", ""));
     for (const script of state.scripts) {
       const sample = script.prompt.replace(/^Plan 1[^\n]*\nAction — /,"").slice(0,55);
-      list.add(new Option(new Date(script.time*1000).toLocaleString("fr-FR") + " · " + sample,script.id));
+      list.add(new Option((script.resource === "photo" ? "Photo" : "Vidéo") + " · " +
+        (destinations[script.branch] || "Réseaux") + " · " + sample,script.id));
     }
   }
   if ((first || state.busy) && logChanged && !working && !stopping) {
@@ -248,6 +357,13 @@ function setText(value) {
   $("prompt").scrollTop = 0;
 }
 async function submit(input) {
+  if (!state.ready && ["photo","video","create_character","generate_prompt"].includes(input.action)) {
+    if (["photo","video"].includes(input.action)) {
+      try { await post({...input,action:"preflight"}); } catch (e) { notice(e.message,true); return; }
+    }
+    login(input);
+    return;
+  }
   const stop = input.action === "stop";
   if (stopping || (working && !stop)) return;
   if (stop) stopping = true;
@@ -262,16 +378,20 @@ async function submit(input) {
     if (result.status === "stopped") summary(result);
     else if (input.action === "generate_prompt") {
       setText(result.prompt);
-      notice(result.shots.length + " plans de 5 s · Relisez ou modifiez le scénario avant de générer.");
+      notice((input.resource === "photo" ? "Un cadrage photo" : result.shots.length + " plans de 5 s") + " · Relisez ou modifiez avant de générer.");
     } else if (result.path) {
       picked = result.id;
       const warnings = (result.metadata.quality || []).filter(t => !t.accepted).length;
+      const training = result.metadata.training;
       const text = (input.action === "create_character" ? "Personnage enregistré" : "Rendu enregistré") +
         " dans studio_data/" + result.path + (warnings ? " · Seuil qualité non atteint pour " + warnings + " prise(s)." : "") +
+        (training?.partial ? " · LoRA partiel " + training.step + "/" + training.steps + " · " + training.reason : "") +
+        (result.approved === false ? " · Diffusion bloquée, contrôle à vérifier." : "") +
         (result.purged ? "" : " · Purge distante non confirmée.");
       log(text);
-      notice(text, warnings || !result.purged);
+      notice(text, Boolean(warnings || training?.partial || result.approved === false || !result.purged));
     }
+    return result;
   } catch (error) {
     log(error.message);
     notice(error.message,true);
@@ -283,7 +403,8 @@ async function submit(input) {
   }
 }
 function options() {
-  return {prompt:$("prompt").value, duration:Number($("duration").value),ratio:$("ratio").value};
+  return {prompt:$("prompt").value, duration:Number($("duration").value),ratio:$("ratio").value,
+          resource:mode,branch:$("branch").value};
 }
 function bytes(file, max) {
   if (!file.size || file.size > max * 1048576) throw new Error("Fichier vide ou trop volumineux");
@@ -295,13 +416,14 @@ function bytes(file, max) {
   });
 }
 for (const el of document.querySelectorAll("[data-close]")) el.onclick = () => el.closest("dialog").close();
-$("connect").onclose = () => { $("key").value = ""; };
-$("start").onclick = login;
-$("login").onsubmit = e => {
+$("connect").onclose = () => { $("key").value = ""; queued = null; };
+$("start").onclick = () => login();
+$("login").onsubmit = async e => {
   e.preventDefault();
-  const key = $("key").value;
+  const key = $("key").value, task = queued;
   $("connect").close();
-  submit({action:state.recovery ? "stop" : "start", repo:$("repo").value,key});
+  const result = await submit({action:state.recovery ? "stop" : "start", repo:$("repo").value,key});
+  if (result?.status === "ready" && state.ready && !stopping && task) await submit(task);
 };
 $("stop").onclick = () => state.recovery ? login() : submit({action:"stop"});
 $("recap").onclick = () => summary(state.last);
@@ -346,12 +468,18 @@ $("scripts").onchange = () => {
   const script = state.scripts.find(s=>s.id === $("scripts").value);
   if (!script) return;
   setText(script.prompt);
+  $("branch").value = script.branch || "public_sfw";
+  document.querySelector('#media [data-value="' + (script.resource === "photo" ? "photo" : "video") + '"]').click();
   $("duration").value = script.duration;
   $("ratio").value = script.ratio;
   $("scripts").selectedIndex = 0;
   $("prompt").focus();
 };
-$("reuse").onclick = () => { setText(current.prompt); $("prompt").focus(); };
+$("reuse").onclick = () => {
+  $("branch").value = current.branch || "public_sfw";
+  document.querySelector('#media [data-value="' + current.action + '"]').click();
+  setText(current.prompt); $("prompt").focus();
+};
 for (const b of $("media").children) b.onclick = () => {
   mode = b.dataset.value;
   for (const other of $("media").children) other.setAttribute("aria-pressed",String(other === b));
@@ -362,6 +490,7 @@ $("generate").onclick = () => options().prompt.trim() ?
 controls();
 refresh().catch(e=>notice(e.message,true));
 setInterval(tick,1000);
+setInterval(monitor,2000);
 setInterval(()=>{
   if (!stopping && (!working || working === "start")) refresh().catch(()=>notice("Connexion au serveur local interrompue.",true));
 },5000);

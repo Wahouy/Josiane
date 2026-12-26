@@ -40,5 +40,28 @@ if (!(Test-StudioPython $python)) {
         if ($LASTEXITCODE -ne 0 -or !(Test-StudioPython $python)) { throw 'Installation de Python impossible' }
     }
 }
+if ($python -ne (Join-Path $runtime 'windows\Scripts\python.exe')) {
+    & $python -m venv (Join-Path $runtime 'windows')
+    if ($LASTEXITCODE -ne 0) { throw 'Environnement local indisponible' }
+    $python = Join-Path $runtime 'windows\Scripts\python.exe'
+}
+$requirements = Join-Path $PSScriptRoot 'requirements-cpu.txt'
+$semantic = Join-Path $PSScriptRoot 'semantic.py'
+$signature = (Get-FileHash $requirements).Hash + (Get-FileHash $semantic).Hash
+$stamp = Join-Path $runtime 'minilm\installed'
+if (!(Test-Path $stamp) -or (Get-Content $stamp -Raw).Trim() -ne $signature -or
+    !(Test-Path (Join-Path $runtime 'minilm\model_quantized.onnx')) -or
+    !(Test-Path (Join-Path $runtime 'minilm\tokenizer.json'))) {
+    $uv = Join-Path $runtime 'uv.exe'
+    if (Test-Path $uv) {
+        & $uv pip install --python $python --only-binary=:all: -r $requirements
+    } else {
+        & $python -m pip install --only-binary=:all: -r $requirements
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'Installation CPU impossible' }
+    & $python $semantic
+    if ($LASTEXITCODE -ne 0) { throw 'Installation du moteur de comparaison impossible' }
+    Set-Content -LiteralPath $stamp -Value $signature -Encoding ASCII
+}
 & $python $entry
 exit $LASTEXITCODE

@@ -235,7 +235,8 @@ class Local(unittest.TestCase):
             remote.boot = 60
             self.session.progress({"status":"IN_QUEUE","progress":None})
             watch.assert_called_once_with("active",self.session.cancel)
-            self.assertEqual(self.session.events[-1]["event"]["progress"], {"stage":"install","percent":60})
+            self.assertEqual(self.session.events[-1]["event"]["progress"],
+                             {"stage":"install","percent":60,"label":"Installation des moteurs"})
 
     def test_pinned_public_source(self):
         sha = "b" * 40
@@ -413,6 +414,16 @@ class Local(unittest.TestCase):
         self.assertTrue(self.service.cancelled)
         self.assertEqual(errors, ["Arrêt demandé"])
         self.assertTrue(self.service.offline)
+
+    def test_training_guard_stops_before_new_work(self):
+        self.run_job(START)
+        with patch.object(self.service, "job", return_value={"error":"LoRA sans progression depuis 300 s"}):
+            with self.assertRaisesRegex(ValueError, "sans progression"):
+                self.session.call({"action":"create_character"})
+        self.assertTrue(self.service.offline)
+        self.assertFalse(self.session.marker.exists())
+        self.assertFalse(self.session.monitor.snapshot()["active"])
+        self.assertEqual(self.service.endpoints[0]["workers"]["max"], 0)
 
     def test_limits_and_pending_billing(self):
         with self.assertRaises(ValueError):

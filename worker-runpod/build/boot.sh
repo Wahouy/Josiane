@@ -28,10 +28,17 @@ if [ ! -f /opt/studio-ready ]; then
     rm /tmp/uv.tar.gz
     uv venv --managed-python --python 3.11 /opt/env
     echo JOSIANNE_BOOT=30
+    # Les dépôts publics et les bibliothèques Python sont indépendants.
+    python build/sources.py &
+    sources_pid=$!
+    # Le cache Qwen ne dépend ni de Torch ni de ComfyUI. Réutilisé par warmup.
+    python warmup.py --boot director &
+    qwen_pid=$!
     sed -i 's/\r$//' build/dependencies.sh
     bash build/dependencies.sh
     echo JOSIANNE_BOOT=75
-    python build/sources.py
+    wait "$sources_pid"
+    wait "$qwen_pid"
     printf '%s\n' /opt/MMAudio /opt/F5-TTS/src > /opt/env/lib/python3.11/site-packages/studio.pth
     ln -s /opt/studio/nodes /opt/ComfyUI/custom_nodes/studio
     echo JOSIANNE_BOOT=90

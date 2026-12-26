@@ -10,6 +10,7 @@ import webbrowser
 from cloud import endpoint_name
 from library import media
 from session import Session
+from stock_and_dedup import Stock
 
 PUBLIC = Path(__file__).parent
 ORIGIN = "http://127.0.0.1:8765"
@@ -78,7 +79,10 @@ class Studio(BaseHTTPRequestHandler):
         try:
             if self.path.startswith("/media/"):
                 return self.send_media()
-            if self.path == "/state":
+            if self.path == "/monitor":
+                mime = "application/json"
+                body = json.dumps(self.session.monitor.snapshot()).encode()
+            elif self.path == "/state":
                 mime = "application/json"
                 body = json.dumps(self.session.snapshot()).encode()
             elif self.path in routes:
@@ -143,6 +147,13 @@ def main():
         webbrowser.open(ORIGIN)
         return
     with httpd:
+        stocks = Stock(Studio.session.root)
+        try:
+            stocks.initialize()
+        except (ValueError, OSError):
+            print("Registre indisponible. Création de médias suspendue.", flush=True)
+        stop = threading.Event()
+        threading.Thread(target=stocks.watch, args=(stop,), daemon=True).start()
         print("Josianne Studio", ORIGIN, flush=True)
         threading.Timer(.3, webbrowser.open, args=(ORIGIN,)).start()
         try:
@@ -150,6 +161,8 @@ def main():
         except KeyboardInterrupt:
             if Studio.session.remote:
                 Studio.session.execute({"action": "stop"}, lambda e: print(e, flush=True))
+        finally:
+            stop.set()
 
 
 if __name__ == "__main__":

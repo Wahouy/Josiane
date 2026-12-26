@@ -1,13 +1,14 @@
 """Point d'entrée de l'endpoint unique du studio."""
 import json
 import logging
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 
 from director import director, validate_request
 from production import create_character, produce, prompt_options
 from transfers import Sessions
 from warmup import prepare
+from train_lora import gpu_usage
 
 GPU = Lock()
 sessions = Sessions()
@@ -57,7 +58,7 @@ def dispatch(data, report, storage=sessions):
             import torch
             if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
                 raise RuntimeError("Le studio nécessite un worker CUDA BF16")
-            cache = prepare(progress=report)
+            cache = prepare({"director"}, progress=report)
             report({"stage": "gpu", "percent": 100})
             director.start()
             return {"status": "ready", "gpu": torch.cuda.get_device_name(0), "cache": cache}
@@ -71,20 +72,48 @@ def dispatch(data, report, storage=sessions):
 
 def handler(job):
     import runpod
+    data = job.get("input")
+    if not isinstance(data, dict):
+        return {"error": "Objet input obligatoire"}
+    active = data.get("action") in (*PRODUCTION, "warmup", "generate_prompt")
+    done, mutex = Event(), Lock()
+    latest, usage = {"stage": "starting"}, {}
+    started = time.monotonic()
 
-    def report(event):
+    def publish():
+        event = dict(latest, **usage, pulse=int(time.monotonic()-started))
         try:
             runpod.serverless.progress_update(job, json.dumps(event, ensure_ascii=False))
         except Exception as error:
             logging.warning("Progression indisponible (%s)", type(error).__name__)
 
+    def report(event):
+        with mutex:
+            latest.clear()
+            latest.update(event)
+            publish()
+
+    def monitor():
+        while not done.wait(10):
+            sample = gpu_usage()
+            with mutex:
+                if done.is_set():
+                    return
+                usage.clear()
+                usage.update(sample)
+                publish()
+
     try:
-        return dispatch(job.get("input"), report)
+        if active:
+            Thread(target=monitor, daemon=True).start()
+        return dispatch(data, report)
     except (ValueError, KeyError, TypeError) as error:
         return {"error": str(error)[:350]}
     except Exception as error:
         logging.error("Échec du traitement (%s)", type(error).__name__)
         return {"error": f"{type(error).__name__} — {str(error)[:350]}"}
+    finally:
+        done.set()
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@
   <div id="state" role="status">Déconnecté</div>
   <time id="timer" hidden></time>
   <button id="recap" hidden>Dernier bilan</button>
-  <button id="stop" class="danger" disabled><svg><use href="#power"/></svg>Déconnecter &amp; Arrêter le Studio</button>
+  <button id="stop" class="danger" disabled><svg><use href="#power"/></svg>Déconnecter &amp; Arrêter le GPU</button>
 </header>
 <main>
   <div class="intro">
@@ -29,6 +29,14 @@
     <button class="primary" id="start"><svg><use href="#power"/></svg>Démarrer &amp; Préparer le Studio</button>
   </div>
   <div id="notice" role="status" hidden></div>
+  <section id="meter" class="panel" hidden>
+    <div><small>Étape en cours</small><span id="phase"></span></div>
+    <div><small>Dernière avancée</small><span id="activity"></span></div>
+    <div><small>GPU · VRAM</small><span id="load"></span></div>
+    <div><small>Débit du compte</small><span id="cost"></span></div>
+    <div><small>Solde Runpod</small><span id="balance"></span></div>
+    <p id="health" role="status"></p>
+  </section>
   <section id="progress" hidden><span id="step"></span><progress id="bar" max="100"></progress></section>
   <div class="grid">
     <div class="left">
@@ -41,6 +49,10 @@
         </div>
       </section>
       <section class="panel sheet">
+        <div class="row destinations">
+          <label for="branch">Destination</label>
+          <select id="branch"><option value="public_sfw">Réseaux · SFW</option><option value="exclusive_nsfw">Exclusif · NSFW</option></select>
+        </div>
         <div class="row"><h2><label for="prompt">Votre idée</label></h2><button id="undo" class="link" hidden>↶ Texte précédent</button><small>FR / EN</small></div>
         <textarea id="prompt" rows="6" maxlength="8000" aria-describedby="hint"></textarea>
         <p id="hint">Décrivez la scène, le cadrage et les sons. Mettez les dialogues entre guillemets.</p>
@@ -79,6 +91,10 @@
       <section class="panel log">
         <div class="row"><h2>Journal du réalisateur</h2><small>Runpod</small></div>
         <ol id="logs" aria-live="polite"></ol>
+      </section>
+      <section class="panel">
+        <div class="row"><h2>Stocks inédits</h2><button class="link" id="alerts">Activer les alertes</button></div>
+        <div id="stocks" aria-live="polite"></div>
       </section>
     </div>
   </div>

@@ -13,6 +13,7 @@ from warmup import ROOT
 FIELDS = {"action": "Action", "camera": "Caméra", "light": "Lumière naturelle",
           "dialogue": "Dialogue", "sound": "Bruitages", "music": "Musique"}
 DURATIONS = (10, 15, 20, 30)
+STILL = {"action": "Sujet et geste", "camera": "Cadrage et optique", "light": "Lumière", "setting": "Décor et ambiance"}
 
 
 def validate_request(data):
@@ -20,16 +21,18 @@ def validate_request(data):
     mode = data.get("mode", "full")
     duration = data.get("duration", 10)
     ratio = data.get("ratio", "16:9")
+    if data.get("resource", "video") not in ("photo", "video") or data.get("branch", "public_sfw") not in ("public_sfw", "exclusive_nsfw"):
+        raise ValueError("Support ou branche invalide")
     if mode not in ("improve", "full") or type(duration) is not int or duration not in DURATIONS:
         raise ValueError("Mode ou durée invalide")
     if ratio not in ("16:9", "9:16") or not isinstance(idea, str) or len(idea) > 8000:
         raise ValueError("Format invalide ou texte trop long (8 000 caractères)")
     if mode == "improve" and not idea.strip():
         raise ValueError("Saisissez une idée à améliorer.")
-    return idea.strip(), mode, duration, ratio
+    return idea, mode, duration, ratio
 
 
-def build_request(idea, mode, duration, ratio):
+def build_request(idea, mode, duration, ratio, resource="video", branch="public_sfw"):
     count = duration // 5
     task = ("Enrichis le texte, conserve les intentions, personnages, lieux et dialogues d'origine."
             if mode == "improve" else
@@ -45,20 +48,37 @@ dans le champ dialogue. Maximum 11 mots parlés par plan. Laisse dialogue vide p
 Pour les effets ou la musique absents indique explicitement le silence.
 Renvoie uniquement un objet JSON avec shots, une liste de plans contenant chacun les clés
 action, camera, light, dialogue, sound, music."""
-    shot = {"type": "object", "additionalProperties": False, "required": list(FIELDS),
-            "properties": {k: {"type": "string"} for k in FIELDS}}
+    fields = FIELDS
+    if resource == "photo":
+        count, fields = 1, STILL
+        job = "Enrichis fidèlement cette idée." if mode == "improve" else "Invente une composition photographique complète."
+        system = (f"Tu es photographe. {job} Format {ratio}. Une seule photo, un seul cadrage détaillé. "
+                  "Écris dans la langue de la demande. Décris geste, expression, composition, focale, ouverture, "
+                  "profondeur de champ, lumière naturelle, décor, matières et ambiance. Aucun minutage ni son. "
+                  "Renvoie un objet shots contenant un seul objet action, camera, light, setting.")
+    system += (" Destination réseaux grand public, style SFW." if branch == "public_sfw" else
+               " Destination exclusive privée, ambiance adulte, suggestive et cinématographique, sujets adultes vêtus.")
+    shot = {"type": "object", "additionalProperties": False, "required": list(fields),
+            "properties": {k: {"type": "string"} for k in fields}}
     schema = {"type": "object", "required": ["shots"], "additionalProperties": False,
               "properties": {"shots": {"type": "array", "minItems": count,
                                         "maxItems": count, "items": shot}}}
     return {"messages": [{"role": "system", "content": system},
-                         {"role": "user", "content": idea or "Invente un court métrage."}],
+                         {"role": "user", "content": idea or ("Invente une photographie." if resource == "photo" else "Invente un court métrage.")}],
             "temperature": 0.55 if mode == "improve" else 0.8, "max_tokens": 4096,
             "cache_prompt": False, "response_format": {"type": "json_schema",
             "json_schema": {"name": "storyboard", "strict": True, "schema": schema}}}
 
 
-def render(content, duration, idea=""):
+def render(content, duration, idea="", resource="video"):
     shots = json.loads(content)["shots"]
+    if resource == "photo":
+        if (not isinstance(shots, list) or len(shots) != 1 or not isinstance(shots[0], dict)
+                or set(shots[0]) != set(STILL)
+                or not all(isinstance(s, str) and s.strip() for s in shots[0].values())):
+            raise ValueError("Composition photographique incomplète")
+        prompt = "\n".join(f"{label} — {shots[0][key]}" for key, label in STILL.items())
+        return {"prompt": prompt, "shots": shots, "resource": "photo"}
     if not isinstance(shots, list) or len(shots) != duration // 5:
         raise ValueError("Nombre de plans incorrect")
     blocks = []
@@ -127,14 +147,18 @@ class Director:
     def generate(self, data):
         idea, mode, duration, ratio = validate_request(data)
         self.start()
-        request = build_request(idea, mode, duration, ratio)
+        resource, branch = data.get("resource", "video"), data.get("branch", "public_sfw")
+        request = build_request(idea, mode, duration, ratio, resource, branch)
         for attempt in range(2):
             req = Request(self.base + "/v1/chat/completions", json.dumps(request).encode(),
                           {"Content-Type": "application/json"})
             with urlopen(req, timeout=300) as response:
                 answer = json.load(response)["choices"][0]["message"]["content"]
             try:
-                return render(answer, duration, idea)
+                result = render(answer, duration, idea, resource)
+                if len(result["prompt"]) > 8000:
+                    raise ValueError("Raccourcis le résultat à 8 000 caractères maximum")
+                return dict(result, resource=resource, branch=branch)
             except (ValueError, KeyError, TypeError) as error:
                 if attempt:
                     raise RuntimeError("Scénario incomplet après deux essais") from error

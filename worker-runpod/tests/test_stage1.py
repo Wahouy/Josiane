@@ -118,7 +118,7 @@ class StageOne(unittest.TestCase):
             script.write_text('import sys\nprint("character:  25%|##   | 200/800 [00:30]", file=sys.stderr)')
             events = []
             run_trainer(job, 800, events.append, cwd=d)
-            self.assertEqual(events[-1], {"stage":"training","step":200,"steps":800,"percent":25})
+            self.assertEqual([events[-1][k] for k in ("stage","step","steps","percent")], ["training",200,800,25])
             script.write_text('raise ValueError("When using the offline mode, you must specify a weight_name.")')
             with self.assertRaisesRegex(RuntimeError, "weight_name"):
                 run_trainer(job, 800, events.append, cwd=d)
