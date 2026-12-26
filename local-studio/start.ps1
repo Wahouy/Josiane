@@ -8,6 +8,17 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONNOUSERSITE = '1'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+function Get-StudioDigest([string]$Path) {
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
+        $algorithm.Dispose()
+    }
+}
+
 function Test-StudioPython([string]$Path) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
     try {
@@ -32,7 +43,7 @@ if (!(Test-StudioPython $python)) {
         New-Item -ItemType Directory -Force -Path $runtime | Out-Null
         $archive = Join-Path $runtime 'uv.zip'
         Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/astral-sh/uv/releases/download/0.9.17/uv-$arch-pc-windows-msvc.zip" -OutFile $archive
-        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $hash) { throw 'Archive uv invalide' }
+        if ((Get-StudioDigest $archive) -ne $hash) { throw 'Archive uv invalide' }
         Expand-Archive -LiteralPath $archive -DestinationPath $runtime -Force
         Remove-Item -LiteralPath $archive
         $env:UV_PYTHON_INSTALL_DIR = Join-Path $runtime 'cpython'
@@ -47,7 +58,7 @@ if ($python -ne (Join-Path $runtime 'windows\Scripts\python.exe')) {
 }
 $requirements = Join-Path $PSScriptRoot 'requirements-cpu.txt'
 $semantic = Join-Path $PSScriptRoot 'semantic.py'
-$signature = (Get-FileHash $requirements).Hash + (Get-FileHash $semantic).Hash
+$signature = (Get-StudioDigest $requirements) + (Get-StudioDigest $semantic)
 $stamp = Join-Path $runtime 'minilm\installed'
 if (!(Test-Path $stamp) -or (Get-Content $stamp -Raw).Trim() -ne $signature -or
     !(Test-Path (Join-Path $runtime 'minilm\model_quantized.onnx')) -or
