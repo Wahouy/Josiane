@@ -1,0 +1,15 @@
+studio_data/
+.env*
+__pycache__/
+*.pyc
+.venv/
+*.safetensors
+*.gguf
+*.onnx
+*.pth
+*.pt
+*.part
+*.aria2
+*.log
+.DS_Store
+Josianne-Studio.zip

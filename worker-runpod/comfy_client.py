@@ -1,0 +1,115 @@
+"""Un processus ComfyUI local par lot. Les entrées, sorties et LoRA restent en session."""
+import contextlib
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+WORKFLOWS = Path(__file__).parent / "workflows"
+
+
+def graph(name, prompt="", vertical=False, seed=None):
+    if name not in ("flux_dataset", "flux_lora", "wan22_i2v", "latentsync"):
+        raise ValueError(name)
+    nodes = json.loads((WORKFLOWS / f"{name}.json").read_text())
+    seed = secrets.randbits(31) if seed is None else seed
+    if name.startswith("flux"):
+        nodes["5"]["inputs"]["seed"] = seed
+        if prompt:
+            nodes["2"]["inputs"]["text"] = prompt
+        if name == "flux_lora":
+            w, h = (720, 1280) if vertical else (1280, 720)
+            nodes["4"]["inputs"].update(width=w, height=h)
+    elif name == "wan22_i2v":
+        if prompt:
+            nodes["4"]["inputs"]["text"] = prompt
+        if vertical:
+            nodes["6"]["inputs"].update(width=576, height=1024)
+        for i in ("11", "12"):
+            nodes[i]["inputs"]["noise_seed"] = seed
+    else:
+        nodes["1"]["inputs"]["seed"] = seed
+    return nodes
+
+
+class Comfy:
+    def __init__(self, base, output):
+        self.base = base
+        self.output = output
+
+    def request(self, route, data=None):
+        body = json.dumps(data).encode() if data is not None else None
+        req = Request(self.base + route, body, {"Content-Type": "application/json"})
+        try:
+            with urlopen(req, timeout=30) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            raise RuntimeError(f"ComfyUI {exc.code}: {exc.read(2048).decode(errors='replace')}") from exc
+
+    def execute(self, nodes, timeout=2400):
+        prompt_id = self.request("/prompt", {"prompt": nodes})["prompt_id"]
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            history = self.request(f"/history/{prompt_id}").get(prompt_id)
+            if not history:
+                time.sleep(0.75)
+                continue
+            if history["status"]["status_str"] != "success":
+                for kind, details in history["status"]["messages"]:
+                    if kind == "execution_error":
+                        raise RuntimeError(f"{details['node_type']}: {details['exception_message']}")
+                raise RuntimeError("Exécution ComfyUI interrompue")
+            for output in history["outputs"].values():
+                for kind in ("images", "videos", "gifs"):
+                    for item in output.get(kind, []):
+                        path = (self.output / item["subfolder"] / item["filename"]).resolve()
+                        if self.output in path.parents and path.is_file() and item["type"] == "output":
+                            return path
+            raise RuntimeError("Aucune sortie ComfyUI")
+        self.request("/interrupt", {})
+        raise TimeoutError("Délai ComfyUI dépassé")
+
+
+@contextlib.contextmanager
+def server(session):
+    session = Path(session).resolve()
+    for folder in ("input", "output", "temp", "user", "loras"):
+        (session / folder).mkdir(parents=True, exist_ok=True)
+    extra = session / "paths.yaml"
+    extra.write_text(json.dumps({"session": {"loras": str(session / "loras")}}))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    command = [sys.executable, "main.py", "--listen", "127.0.0.1", "--port", str(port),
+               "--disable-auto-launch", "--disable-metadata", "--disable-api-nodes",
+               "--database-url", "sqlite:///:memory:",
+               "--extra-model-paths-config", str(extra)]
+    for folder in ("input", "output", "temp", "user"):
+        command.extend(["--" + folder + "-directory", str(session / folder)])
+    process = subprocess.Popen(command, cwd="/opt/ComfyUI", env=dict(os.environ, TMPDIR=str(session)))
+    client = Comfy(f"http://127.0.0.1:{port}", session / "output")
+    try:
+        for _ in range(240):
+            if process.poll() is not None:
+                raise RuntimeError(f"ComfyUI arrêté au démarrage ({process.returncode})")
+            try:
+                client.request("/system_stats")
+                break
+            except URLError:
+                time.sleep(0.5)
+        else:
+            raise TimeoutError("Démarrage de ComfyUI")
+        yield client
+    finally:
+        process.terminate()
+        try:
+            process.wait(15)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()

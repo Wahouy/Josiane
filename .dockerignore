@@ -1,0 +1,13 @@
+**
+!worker-runpod/
+!worker-runpod/**
+**/__pycache__/
+**/.env*
+**/*.pyc
+**/*.safetensors
+**/*.gguf
+**/*.pt
+**/*.pth
+**/*.onnx
+**/*.part
+**/*.log

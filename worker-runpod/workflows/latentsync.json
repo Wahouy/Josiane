@@ -1,0 +1,12 @@
+{
+  "1": {
+    "class_type": "StudioLatentSync",
+    "inputs": {
+      "video": "shot.mp4",
+      "voice": "voice.wav",
+      "seed": 8312,
+      "steps": 20,
+      "guidance": 1.5
+    }
+  }
+}

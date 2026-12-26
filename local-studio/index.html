@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Josianne · Studio de création</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script defer src="/studio.js"></script>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="iris" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14"/><path d="M3.35 10H19.46M14.87 2.05 22.93 16M27.52 8.05 19.46 22M28.65 22H12.54M17.13 29.95 9.07 16M4.48 23.95 12.54 10"/></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="M10 4Q10 13 2 13Q10 13 10 22Q10 13 18 13Q10 13 10 4ZM19 2v6m-3-3h6"/></symbol>
+  <symbol id="film" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="13" rx="3"/><path d="m16 11 6-4v11l-6-4"/></symbol>
+  <symbol id="cam" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4q1 0 1 1v11H2V8q0-1 1-1Z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="face" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></symbol>
+  <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10m-5-7a9 9 0 1 0 10 0"/></symbol>
+</svg>
+<header>
+  <div class="brand"><svg><use href="#iris"/></svg>Josianne <small>Studio</small></div>
+  <div id="state" role="status">Déconnecté</div>
+  <time id="timer" hidden></time>
+  <button id="recap" hidden>Dernier bilan</button>
+  <button id="stop" class="danger" disabled><svg><use href="#power"/></svg>Déconnecter &amp; Arrêter le Studio</button>
+</header>
+<main>
+  <div class="intro">
+    <div><small>Atelier de réalisation</small><h1>Nouvelle scène</h1></div>
+    <button class="primary" id="start"><svg><use href="#power"/></svg>Démarrer &amp; Préparer le Studio</button>
+  </div>
+  <div id="notice" role="status" hidden></div>
+  <section id="progress" hidden><span id="step"></span><progress id="bar" max="100"></progress></section>
+  <div class="grid">
+    <div class="left">
+      <section class="panel">
+        <div class="row"><h2><svg><use href="#face"/></svg>Personnages</h2><button class="link" id="new">＋ Nouveau personnage</button></div>
+        <div class="cast" id="cast"></div>
+        <div class="row" id="person" hidden>
+          <audio id="voice" controls preload="none"></audio>
+          <button id="rename">Renommer</button><button class="link red" id="delete">Supprimer</button>
+        </div>
+      </section>
+      <section class="panel sheet">
+        <div class="row"><h2><label for="prompt">Votre idée</label></h2><button id="undo" class="link" hidden>↶ Texte précédent</button><small>FR / EN</small></div>
+        <textarea id="prompt" rows="6" maxlength="8000" aria-describedby="hint"></textarea>
+        <p id="hint">Décrivez la scène, le cadrage et les sons. Mettez les dialogues entre guillemets.</p>
+        <div class="tools">
+          <button id="improve"><svg><use href="#star"/></svg>Améliorer mon idée</button>
+          <button id="full"><svg><use href="#film"/></svg>Générer un scénario complet</button>
+        </div>
+        <select id="scripts" hidden aria-label="Reprendre un scénario enregistré"></select>
+        <div class="settings">
+          <div><small>Production</small><div class="switch" id="media">
+            <button data-value="photo" aria-pressed="false"><svg><use href="#cam"/></svg>Photo</button>
+            <button data-value="video" aria-pressed="true"><svg><use href="#film"/></svg>Vidéo</button>
+          </div></div>
+          <label>Format<select id="ratio"><option value="16:9">16:9 · Paysage</option><option value="9:16">9:16 · Portrait</option></select></label>
+          <label>Durée<select id="duration"><option value="10">10 s</option><option value="15">15 s</option><option value="20">20 s</option><option value="30">30 s</option></select></label>
+          <label class="sound">Audio<select id="audio"><option value="full">Voix + Bruitages + Musique</option><option value="real">Voix + Bruitages uniquement (style réel / iPhone)</option><option value="mute">Muet</option></select></label>
+          <button id="generate" class="primary">Générer <span>↗</span></button>
+        </div>
+      </section>
+    </div>
+    <div class="right">
+      <section class="panel">
+        <div class="row"><h2>Moniteur</h2><small id="format">16:9</small></div>
+        <div id="monitor">
+          <div id="empty"><svg><use href="#film"/></svg>Vos rendus apparaîtront ici</div>
+          <img id="image" alt="Photo sélectionnée" hidden>
+          <video id="movie" controls playsinline preload="metadata" hidden></video>
+        </div>
+        <div id="details" hidden>
+          <p id="caption"></p>
+          <div class="row"><button id="reuse">Reprendre le texte</button><a id="download" download>Enregistrer ↓</a></div>
+        </div>
+        <div class="row gallery-title"><h2>Galerie locale</h2><small id="count"></small></div>
+        <div id="gallery"></div>
+      </section>
+      <section class="panel log">
+        <div class="row"><h2>Journal du réalisateur</h2><small>Runpod</small></div>
+        <ol id="logs" aria-live="polite"></ol>
+      </section>
+    </div>
+  </div>
+  <footer>Josianne Studio <span>Bibliothèque locale · studio_data/</span></footer>
+</main>
+<dialog id="connect" aria-labelledby="welcome">
+  <div class="poster" aria-hidden="true">
+    <svg viewBox="0 0 520 132" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#533856"/><stop offset="1" stop-color="#ff996d"/></linearGradient>
+        <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#fff5c3"/><stop offset="1" stop-color="#ffad6e"/></linearGradient>
+        <pattern id="lines" width="2" height="4" patternUnits="userSpaceOnUse"><path d="M0 1h2" stroke="#382734" opacity=".14"/></pattern>
+      </defs>
+      <path fill="url(#sky)" d="M0 0h520v132H0z"/>
+      <circle cx="342" cy="91" r="62" fill="url(#sun)"/>
+      <path fill="#a45759" d="M0 56l62 29 47-8 55 18 86-25 46 21 24-4 42 17 89-47 69 14v61H0z"/>
+      <path fill="#633951" d="M0 29l61 20 57 31 73 4 136 33 49-9 94-53 50-16v93H0z"/>
+      <path fill="#2b2132" d="M0 53l95 33 81 7 126 36 83-16 82-25 53-30v74H0z"/>
+      <path fill="url(#lines)" d="M0 0h520v132H0z"/>
+      <path stroke="#fff4e4" stroke-width="1.5" fill="none" d="M27 40V24h26M467 24h26v16M27 92v16h26M467 108h26V92"/>
+      <g fill="#fff5db"><circle cx="214" cy="29" r="1.2"/><circle cx="137" cy="52" r="1.1"/><circle cx="423" cy="43" r="1"/><path d="m182 32 2 7 6 2-6 1-2 7-1-7-7-1 7-2z"/></g>
+    </svg>
+  </div>
+  <form id="login">
+    <small>Josianne Studio</small>
+    <h2 id="welcome">Ouvrir le studio</h2>
+    <p id="explain">Un seul GPU Runpod à la demande. Les personnages et les rendus restent enregistrés sur cet ordinateur.</p>
+    <label>URL de mon dépôt GitHub<input required type="url" id="repo" autocomplete="off" spellcheck="false"></label>
+    <label>Ma clé API RunPod<input required type="password" id="key" autocomplete="off"></label>
+    <p>Utilisez un dépôt public de confiance. La clé reste en mémoire pendant la session. Le démarrage du GPU est facturable.</p>
+    <button class="primary" id="launch">Démarrer &amp; Préparer le Studio</button>
+    <button type="button" class="link" data-close>Accéder à la bibliothèque locale</button>
+  </form>
+</dialog>
+<dialog id="character">
+  <form id="profile">
+    <small>Distribution</small><h2>Nouveau personnage</h2>
+    <label>Nom<input id="name" required maxlength="80"></label>
+    <label>Portrait · JPEG ou PNG, 24 Mio maximum<input id="portrait" required type="file" accept="image/jpeg,image/png"></label>
+    <label>Style de voix<textarea id="style" rows="2" maxlength="500" required></textarea></label>
+    <label>Ou un extrait WAV · 12 Mio maximum<input id="sample" type="file" accept=".wav,audio/wav"></label>
+    <p>Utilisez une photo et une voix que vous êtes autorisé à employer. L’entraînement du LoRA utilise le GPU.</p>
+    <button class="primary">Créer le personnage</button>
+    <button class="link" type="button" data-close>Annuler</button>
+  </form>
+</dialog>
+<dialog id="summary"><div class="bill">
+  <small>Session Runpod</small><h2>Bilan de production</h2>
+  <dl id="metrics"></dl><p id="billing"></p><button class="primary" data-close>Fermer</button>
+</div></dialog>
+</body>
+</html>
