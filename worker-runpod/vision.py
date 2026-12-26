@@ -88,7 +88,8 @@ def voice_style(description):
         "Choose a reference voice matching the description. af_heart is warm, af_bella bright, "
         "af_nicole soft, ff_siwis French female, am_michael natural, am_onyx deep, am_fenrir "
         "expressive, bm_george mature British. Set speaking rate percent, 100 is neutral. "
-        "Return the language requested for the voice, otherwise the language of the description.",
+        "Return the language requested for the voice, otherwise the language of the description. "
+        "For a French female voice choose ff_siwis.",
         description, {"speaker": {"type": "string", "enum": list(SPEAKERS)},
                       "rate": {"type": "integer", "minimum": 80, "maximum": 120},
                       "language": LANG})

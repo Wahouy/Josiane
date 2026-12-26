@@ -3,6 +3,9 @@ import json
 import re
 import secrets
 import shutil
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Lock
 
 import audio_engine
 import editing
@@ -163,6 +166,50 @@ def take(client, folder, index, brief, plan, reference, trigger, vertical, video
     return chosen, {"selected": best["attempt"], "accepted": best["accepted"], "attempts": attempts}
 
 
+@contextmanager
+def prepare_audio(shots, audio, report):
+    """Recouvre les transferts audio par le rendu, sans perdre la progression de Wan."""
+    if audio == "mute":
+        yield report
+        return
+    groups = {"foley"}
+    if audio == "full":
+        groups.add("music")
+    if any(s["dialogue"].strip() for s in shots):
+        groups.update({"voice", "sync"})
+    lock = Lock()
+    latest = {"stage": "starting"}
+    audio_status = {}
+    waiting = False
+
+    def background(event):
+        with lock:
+            if waiting:
+                report(event)
+                return
+            audio_status.update(audioPercent=event.get("percent", 0),
+                                audioBytes=event.get("bytes", 0), audioTotal=event["total"])
+            report(dict(latest, **audio_status))
+
+    def foreground(event):
+        if download.done():
+            download.result()
+        with lock:
+            latest.clear()
+            latest.update(event)
+            report(dict(latest, **audio_status))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        download = pool.submit(prepare, groups, background)
+        yield foreground
+        with lock:
+            waiting = True
+            if audio_status and not download.done():
+                report(dict(stage="download", label="Modèles audio", bytes=audio_status["audioBytes"],
+                            total=audio_status["audioTotal"], percent=audio_status["audioPercent"]))
+        download.result()
+
+
 def postproduce(folder, clips, shots, plans, audio, data, report):
     if audio == "mute":
         return clips, None
@@ -170,7 +217,6 @@ def postproduce(folder, clips, shots, plans, audio, data, report):
     voices = [None] * len(shots)
     seed = secrets.randbits(30)
     if any(lines):
-        prepare({"voice", "sync"}, report)
         default = ("Natural warm English voice" if next(p["language"] for p, line in zip(plans, lines) if line) == "en"
                    else "Voix française chaleureuse et naturelle")
         transcript = voice_reference(folder, {"voice_style": default, **data}, report)
@@ -226,23 +272,19 @@ def produce(folder, data, report):
     groups = {"director", "flux"}
     if video:
         groups.add("wan")
-        if audio != "mute":
-            groups.add("foley")
-        if audio == "full":
-            groups.add("music")
     prepare(groups, report)
     report({"stage": "storyboard" if video else "direction"})
     shots = storyboard(data, idea, duration, ratio) if video else [{"action": idea}]
     plans, clips, qa = [], [], []
-    with server(folder) as client:
+    with prepare_audio(shots, audio if video else "mute", report) as progress, server(folder) as client:
         for i, shot in enumerate(shots):
-            report({"stage": "direction", "shot": i+1, "count": len(shots)})
+            progress({"stage": "direction", "shot": i+1, "count": len(shots)})
             brief = {"shot": shot, "ratio": ratio, "branch": data.get("branch", "public_sfw")}
             if video:
                 brief["continuity"] = [s["action"] for s in shots]
                 brief["original"] = idea
             plan = vision.optimize(brief, ratio, reference)
-            path, review = take(client, folder, i, brief, plan, reference, trigger, vertical, video, report)
+            path, review = take(client, folder, i, brief, plan, reference, trigger, vertical, video, progress)
             plans.append(plan)
             clips.append(path)
             qa.append(review)

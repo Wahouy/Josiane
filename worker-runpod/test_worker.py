@@ -37,6 +37,28 @@ class WorkerTests(unittest.TestCase):
     def send(self, **data):
         return handler.dispatch(data, self.events.append, self.store)
 
+    def test_wan_progress_identifies_both_passes(self):
+        from comfy_client import Comfy, graph
+        engine = Comfy("http://localhost", self.root)
+        engine.report = self.events.append
+        (self.root / "result.mp4").touch()
+        class Channel:
+            def __init__(self):
+                self.keys = iter(["11", "12"])
+
+            def recv(self, timeout):
+                key = next(self.keys, None)
+                if key is None:
+                    raise TimeoutError
+                return json.dumps(dict(type="progress", data=dict(prompt_id="run", node=key, value=1, max=10)))
+
+        result = {"status": {"status_str":"success"}, "outputs":{"1":{"videos":[
+            {"subfolder":"", "filename":"result.mp4", "type":"output"}]}}}
+        with patch.object(engine, "request", return_value={"run":result}):
+            engine.wait("run", graph("wan22_i2v"), 60, Channel())
+        self.assertEqual([(e["passIndex"], e["passCount"], e["sample"]) for e in self.events],
+                         [(1, 2, 1), (2, 2, 1)])
+
     def test_exact_dialogue_and_edited_script(self):
         script = render(json.dumps({"shots": [dict(SHOT, dialogue="Ferme la porte."), SHOT]}), 10)
         text = script["prompt"].replace("50 mm", "35 mm")
@@ -242,6 +264,27 @@ class WorkerTests(unittest.TestCase):
     def test_integration_real(self):
         self.video("real", [94, 90])
         self.assertEqual(self.audio_calls, ["speech", "foley"])
+
+    def test_audio_overlaps_wan_without_overwriting_render_progress(self):
+        from threading import Event
+        rendering, transfer = Event(), Event()
+        def fetch(groups, report):
+            self.assertEqual(groups, {"foley", "music", "voice", "sync"})
+            self.assertTrue(rendering.wait(5))
+            report(dict(stage="download", percent=50, bytes=20, total=40))
+            transfer.set()
+
+        with patch("production.prepare", fetch):
+            with production.prepare_audio([dict(SHOT, dialogue="Bonjour")], "full", self.events.append) as report:
+                report(dict(stage="comfy", shot=2, passIndex=1))
+                rendering.set()
+                self.assertTrue(transfer.wait(5))
+                self.assertEqual(self.events[-1], dict(stage="comfy", shot=2, passIndex=1,
+                                                       audioPercent=50, audioBytes=20, audioTotal=40))
+        with patch("production.prepare", side_effect=RuntimeError("Transfert audio interrompu")):
+            with self.assertRaisesRegex(RuntimeError, "Transfert audio"):
+                with production.prepare_audio([SHOT], "real", self.events.append):
+                    pass
 
     def test_audio_timing(self):
         raw = self.root / "raw.wav"

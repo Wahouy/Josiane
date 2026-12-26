@@ -59,7 +59,8 @@ async function monitor() {
     const age = Math.max(0, Math.floor(m.now - (m.advanced || m.start)));
     const signal = Math.floor(m.now - m.signal);
     const quiet = age >= 90 && (state.busy || working || stopping);
-    $("phase").textContent = (p.phase || p.node || labels[m.stage] || (m.stage === "IN_QUEUE" ? "File GPU" : "Connexion")) +
+    $("phase").textContent = (p.passIndex ? "Wan · passe " + p.passIndex + "/" + p.passCount :
+      p.phase || p.node || labels[m.stage] || (m.stage === "IN_QUEUE" ? "File GPU" : "Connexion")) +
       " · " + clock(m.now - (m.since || m.start));
     $("activity").textContent = age + " s";
     $("load").textContent = m.now - m.sampled < 25 ? m.gpu + " % · " + (m.vram/1024).toFixed(1) + " Gio" : "Non mesuré";
@@ -95,8 +96,9 @@ function progress(event, time) {
   if (p.stage === "resuming") bits.push(p.elapsed + " s écoulées · délai maximal " + p.limit + " s");
   if (p.stage === "download") bits.push((p.bytes / 1e9).toFixed(2) + " / " + (p.total / 1e9).toFixed(2) + " Go");
   if (p.index) bits.push(p.index + "/" + p.total);
-  if (p.node) bits.push(p.node);
-  if (p.samples) bits.push(p.sample + "/" + p.samples);
+  if (p.passIndex) bits.push("Wan · passe " + p.passIndex + "/" + p.passCount);
+  else if (p.node) bits.push(p.node);
+  if (p.samples) bits.push("étape " + p.sample + "/" + p.samples);
   if (p.steps && Number.isInteger(p.step)) bits.push(p.step + "/" + p.steps + " étapes");
   if (p.stage === "training") {
     if (p.saved) bits.push("sauvegarde " + p.saved);
@@ -108,6 +110,7 @@ function progress(event, time) {
   if (p.stage === "cached" && p.files) bits.push(p.reused + "/" + p.files + " fichiers réutilisés");
   if (p.shot) bits.push("plan " + p.shot);
   if (p.attempt) bits.push("essai " + p.attempt + "/3");
+  if (p.audioTotal && p.audioPercent < 100) bits.push("modèles audio " + p.audioPercent + " % en parallèle");
   if (Number.isFinite(p.score)) bits.push(p.score + "/100");
   if (Number.isFinite(p.percent)) {
     $("bar").value = p.percent;
@@ -416,6 +419,26 @@ function bytes(file, max) {
   });
 }
 for (const el of document.querySelectorAll("[data-close]")) el.onclick = () => el.closest("dialog").close();
+const embeddedChat = fetch("/chat", {method:"HEAD"}).then(r => r.ok).catch(() => false);
+$("chatOpen").onclick = async () => {
+  if (!await embeddedChat) {
+    window.open("http://127.0.0.1:8766/chat", "_blank", "noopener");
+    return;
+  }
+  if (!$("chatFrame").src) $("chatFrame").src = "/chat";
+  $("chatDialog").showModal();
+};
+window.addEventListener("message", event => {
+  if (event.origin !== location.origin || event.source !== $("chatFrame").contentWindow ||
+      !$("chatDialog").open || event.data?.type !== "studio-prompt" || typeof event.data.text !== "string") return;
+  if (working || stopping || state.busy || state.stopping) {
+    event.source.postMessage({type:"studio-busy"}, location.origin);
+    return;
+  }
+  setText(event.data.text);
+  $("chatDialog").close();
+  $("prompt").focus();
+});
 $("connect").onclose = () => { $("key").value = ""; queued = null; };
 $("start").onclick = () => login();
 $("login").onsubmit = async e => {

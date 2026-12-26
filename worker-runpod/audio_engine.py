@@ -35,8 +35,10 @@ def style_reference(folder, speaker, speed, language, models=ROOT):
         raise ValueError("Style de voix non reconnu")
     # Une courte phrase phonétisée permet de produire une référence avec sa transcription exacte.
     if language == "fr":
+        if speaker.startswith("af_"):
+            speaker = "ff_siwis"
         text = "Le matin, je marche au bord de la mer. Le soleil se lève et la ville se réveille doucement."
-        phones = "lə matˈɛ̃, ʒə mˈaʁʃ o bˈɔʁ də la mˈɛʁ. lə sɔlˈɛj sə lˈɛv e la vˈil sə ʁevˈɛj dusəmˈɑ̃."
+        phones = "lə matɛ̃, ʒə maʁʃ o bɔʁ də la mˈɛʁ. lə sɔlɛj sə lˈɛv, e la vil sə ʁevɛj dusəmˈɑ̃."
     else:
         text = "In the morning, I walk along the shore. The sun rises and the city slowly comes to life."
         phones = "ɪn ðə mˈɔɹnɪŋ, aɪ wˈɔk əlˈɔŋ ðə ʃˈɔɹ. ðə sˈʌn ɹˈaɪzᵻz ænd ðə sˈɪɾi slˈoʊli kˈʌmz tə lˈaɪf."

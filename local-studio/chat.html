@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dolphin · Chat local de Josianne</title>
+  <link rel="stylesheet" href="/chat.css">
+  <script defer src="/chat.js"></script>
+</head>
+<body>
+  <header>
+    <div><h1>Dolphin <small>CHAT LOCAL</small></h1><p>Llama 3.1 · 8B · Sur ce PC</p></div>
+    <button id="release" title="Décharger le modèle de la mémoire du PC">Libérer la mémoire</button>
+    <button id="clear">Effacer</button>
+  </header>
+  <main id="thread" aria-label="Conversation">
+    <section id="welcome">
+      <svg viewBox="0 0 56 56" aria-hidden="true"><path d="M24 7Q24 26 5 26Q24 26 24 48Q24 26 44 26Q24 26 24 7ZM44 5v12M38 11h12M43 37v9M38.5 41.5h9"/></svg>
+      <h2>De quoi veux-tu parler ?</h2>
+      <p>Tu peux discuter ici même pendant un rendu.<br>Les messages restent sur ce PC. Aucun appel à RunPod.</p>
+    </section>
+  </main>
+  <footer>
+    <div id="status" role="status">Dolphin se charge au premier message.</div>
+    <form>
+      <textarea id="question" aria-label="Ton message" rows="2" maxlength="6000" placeholder="Écris à Dolphin…" autofocus required></textarea>
+      <button id="send" type="submit">Envoyer ↑</button>
+      <button id="cancel" type="button" hidden>Arrêter</button>
+    </form>
+    <p>Maj + Entrée pour aller à la ligne · Mémoire libérée après 5 min d’inactivité</p>
+  </footer>
+</body>
+</html>

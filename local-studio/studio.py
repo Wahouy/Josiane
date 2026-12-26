@@ -7,6 +7,7 @@ import threading
 from urllib.error import HTTPError
 import webbrowser
 
+import chat
 from cloud import endpoint_name
 from library import media
 from session import Session
@@ -77,6 +78,8 @@ class Studio(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.send_error(403)
         try:
+            if self.path in chat.PAGES:
+                return chat.serve_page(self)
             if self.path.startswith("/media/"):
                 return self.send_media()
             if self.path == "/monitor":
@@ -108,6 +111,8 @@ class Studio(BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):
+        if self.authorized() and self.path in ("/chat/message", "/chat/release"):
+            return chat.serve_request(self, ORIGIN)
         if (not self.authorized() or self.path != "/job" or self.headers.get("Origin") != ORIGIN
                 or self.headers.get_content_type() != "application/json"):
             return self.send_error(403)

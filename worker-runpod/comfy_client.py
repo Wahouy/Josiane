@@ -74,7 +74,9 @@ class Comfy:
 
     def wait(self, prompt_id, nodes, timeout, channel):
         deadline = time.monotonic() + timeout
-        last = 0
+        samplers = sorted((key for key, n in nodes.items() if n["class_type"] == "KSamplerAdvanced"),
+                          key=lambda key: nodes[key]["inputs"].get("start_at_step", 0))
+        last, last_node = 0, None
         while time.monotonic() < deadline:
             if channel:
                 until = time.monotonic() + 1
@@ -92,14 +94,18 @@ class Comfy:
                     details = message.get("data") or {}
                     if details.get("prompt_id") != prompt_id:
                         continue
-                    node = nodes.get(str(details.get("node")))
+                    key = str(details.get("node"))
+                    node = nodes.get(key)
                     if not node or message.get("type") not in ("executing", "progress"):
                         continue
                     now = time.monotonic()
-                    if now - last >= 1:
-                        last = now
-                        self.report(dict(stage="comfy", node=node["class_type"],
-                                         sample=details.get("value"), samples=details.get("max")))
+                    if key != last_node or now - last >= 1:
+                        last, last_node = now, key
+                        event = dict(stage="comfy", node=node["class_type"],
+                                     sample=details.get("value"), samples=details.get("max"))
+                        if key in samplers and len(samplers) > 1:
+                            event.update(passIndex=samplers.index(key)+1, passCount=len(samplers))
+                        self.report(event)
             history = self.request(f"/history/{prompt_id}").get(prompt_id)
             if not history:
                 if not channel:

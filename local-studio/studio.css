@@ -80,6 +80,10 @@ textarea{resize:vertical;min-height:75px}
 footer{padding:24px 0 35px}
 dialog{padding:0;background:#201f25;border-radius:21px;border:1px solid #49444a;color:inherit;max-height:93dvh;width:min(92vw,490px);box-shadow:0 40px 100px #0008;scrollbar-width:thin}
 dialog::backdrop{background:#09090dc9;backdrop-filter:blur(6px)}
+#chatOpen{color:var(--accent)}
+#chatDialog{width:min(830px,95vw);padding:0;overflow:hidden}
+#chatDialog .row{justify-content:space-between;padding:8px 18px;font-size:13px;border-bottom:1px solid var(--rim)}
+#chatFrame{width:100%;height:min(75dvh,800px);display:block;border:0}
 .poster svg{width:100%;height:122px;display:block;stroke:none}
 form,.bill{padding:28px 32px;display:grid;gap:16px}
 dialog h2{font-size:34px;margin:-10px 0 -7px}

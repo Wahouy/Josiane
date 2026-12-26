@@ -20,9 +20,15 @@
   <div class="brand"><svg><use href="#iris"/></svg>Josianne <small>Studio</small></div>
   <div id="state" role="status">Déconnecté</div>
   <time id="timer" hidden></time>
+  <button id="chatOpen" aria-haspopup="dialog"><svg><use href="#star"/></svg>Chat local</button>
   <button id="recap" hidden>Dernier bilan</button>
   <button id="stop" class="danger" disabled><svg><use href="#power"/></svg>Déconnecter &amp; Arrêter le GPU</button>
 </header>
+<dialog id="chatDialog" aria-label="Conversation avec Dolphin">
+  <div class="row"><a href="/chat" target="_blank" rel="noopener">Ouvrir dans un onglet ↗</a>
+    <button data-close>Fermer</button></div>
+  <iframe id="chatFrame" title="Chat local avec Dolphin"></iframe>
+</dialog>
 <main>
   <div class="intro">
     <div><small>Atelier de réalisation</small><h1>Nouvelle scène</h1></div>
@@ -126,7 +132,7 @@
     <label>Ma clé API RunPod<input required type="password" id="key" autocomplete="off"></label>
     <p>Utilisez un dépôt public de confiance. La clé reste en mémoire pendant la session. Le démarrage du GPU est facturable.</p>
     <button class="primary" id="launch">Démarrer &amp; Préparer le Studio</button>
-    <button type="button" class="link" data-close>Accéder à la bibliothèque locale</button>
+    <button type="button" class="link" data-close>Accéder à la bibliothèque et au chat local</button>
   </form>
 </dialog>
 <dialog id="character">

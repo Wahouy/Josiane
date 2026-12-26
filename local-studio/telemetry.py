@@ -4,7 +4,8 @@ import threading
 import time
 
 MEASURES = ("percent", "bytes", "total", "index", "step", "steps", "saved", "shot", "attempt",
-            "sample", "samples", "count", "remaining", "reused", "files")
+            "sample", "samples", "passIndex", "passCount", "count", "remaining", "reused", "files",
+            "audioPercent", "audioBytes", "audioTotal")
 SIGNALS = ("gpu", "vram", "pulse", "elapsed", "idle", "score")
 
 
