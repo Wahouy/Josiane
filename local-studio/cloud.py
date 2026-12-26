@@ -41,6 +41,29 @@ def identifier(value):
     return value
 
 
+def queue_error_code(exc):
+    """Lire le motif du refus sans transmettre la réponse brute au navigateur."""
+    try:
+        body = exc.read(8192).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    try:
+        problem = json.loads(body)
+    except ValueError:
+        problem = body
+    # La passerelle peut envelopper le problème dans message ou error.
+    for _ in range(3):
+        if not isinstance(problem, dict):
+            break
+        code = problem.get("code")
+        if isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", code):
+            return code
+        problem = problem.get("detail") or problem.get("message") or problem.get("error")
+    if isinstance(problem, str) and re.search(r"\b(?:ENDPOINT_PAUSED|endpoint (?:is )?paused)\b", problem, re.I):
+        return "ENDPOINT_PAUSED"
+    return None
+
+
 def runpod_error(exc, method, key):
     """Conserver le contexte de la requête sans renvoyer en-têtes, paramètres ou contenu des jobs."""
     route = urlsplit(exc.geturl()).path
@@ -50,6 +73,12 @@ def runpod_error(exc, method, key):
     if exc.code == 429:
         return title + " · Limite de requêtes atteinte. Réessayez dans quelques instants."
     if not exc.geturl().startswith(REST + "/"):
+        if exc.code == 409:
+            exc.runpod_code = queue_error_code(exc)
+            if exc.runpod_code == "ENDPOINT_PAUSED":
+                return title + " · La file Runpod signale que l’endpoint est encore en pause."
+            if exc.runpod_code:
+                return title + " · " + exc.runpod_code
         return title
     try:
         problem = json.loads(exc.read(8192))

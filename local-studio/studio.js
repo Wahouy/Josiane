@@ -9,6 +9,7 @@ const labels = {
   hub:"Image du Hub disponible", template:"Modèle Serverless du studio", bootstrap:"Installation depuis GitHub au démarrage du GPU · temps facturable",
   build:"Build Docker Runpod", install:"Installation du worker depuis GitHub", create:"Création de l’endpoint",
   reuse:"Réutilisation de l’endpoint", endpoint:"Endpoint configuré", wake:"Réveil du GPU",
+  resuming:"Réactivation de la file Runpod en cours",
   verification:"Vérification du cache", download:"Téléchargement des modèles", cached:"Modèles en cache",
   gpu:"Chargement de Qwen en VRAM", ready:"GPU prêt", writing:"Écriture du scénario",
   direction:"Direction de la scène", storyboard:"Découpage des plans", keyframe:"Image clé FLUX.1 Schnell",
@@ -51,6 +52,7 @@ function progress(event, time) {
   const p = event.progress || {};
   const bits = [labels[p.stage] || (event.status === "IN_QUEUE" ? "En attente du GPU" : "Traitement sur Runpod")];
   if (p.label || p.file) bits.push(p.label || p.file);
+  if (p.stage === "resuming") bits.push(p.elapsed + " s écoulées · délai maximal " + p.limit + " s");
   if (p.stage === "download") bits.push((p.bytes / 1e9).toFixed(2) + " / " + (p.total / 1e9).toFixed(2) + " Go");
   if (p.index) bits.push(p.index + "/" + p.total);
   if (p.steps) bits.push((Number.isInteger(p.step) ? p.step + "/" : "") + p.steps + " étapes");

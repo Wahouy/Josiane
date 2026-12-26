@@ -320,6 +320,69 @@ class Local(unittest.TestCase):
         self.assertTrue(self.service.offline)
         self.assertFalse(self.session.marker.exists())
 
+    def test_resume_paused_queue_before_warmup(self):
+        self.run_job(START)
+        self.run_job(STOP)
+        self.service.calls.clear()
+        self.lines.clear()
+        responses = [
+            {"status":409, "code":"ENDPOINT_PAUSED"},
+            {"code":409, "message":{"code":"ENDPOINT_PAUSED"}},
+            {"error":"Endpoint is paused (max_workers=0)."},
+        ]
+        def resume(key, url, *args, **kwargs):
+            if url.endswith("/run") and responses:
+                body = io.BytesIO(json.dumps(responses.pop(0)).encode())
+                with patch("cloud.private_http.open",side_effect=HTTPError(url,409,"Conflict",{},body)):
+                    return real_api(key, url, *args, **kwargs)
+            return self.service(key, url, *args, **kwargs)
+
+        delays = []
+        with patch("cloud.api",resume), patch.object(self.session.cancel,"wait",side_effect=delays.append), \
+                patch("production_client.time.monotonic",side_effect=lambda:100+sum(delays)):
+            self.assertEqual(self.run_job(START)["status"], "ready")
+        self.assertEqual(delays, [2,4,6])
+        self.assertEqual([e["progress"]["elapsed"] for e in self.lines if e["progress"]["stage"]=="resuming"],
+                         [0,2,6])
+        self.assertEqual(sum(route.endswith("/run") for route,_,_ in self.service.calls),1)
+        self.assertEqual(sum(method=="PATCH" for _,_,method in self.service.calls),1)
+        self.assertEqual(len(self.service.endpoints),1)
+        self.run_job(STOP)
+
+    def test_resume_timeout_rolls_back(self):
+        def paused(key,url,*args,**kwargs):
+            if url.endswith("/run"):
+                exc = HTTPError(url,409,"Conflict",{},io.BytesIO())
+                exc.runpod_code = "ENDPOINT_PAUSED"
+                raise exc
+            return self.service(key,url,*args,**kwargs)
+        with patch("cloud.api",paused), patch("production_client.RESUME_TIMEOUT",0):
+            with self.assertRaisesRegex(ValueError,"ENDPOINT_PAUSED"):
+                self.run_job(START)
+        self.assertTrue(self.service.offline)
+        self.assertFalse(self.session.marker.exists())
+        self.assertEqual(self.service.endpoints[0]["workers"]["max"],0)
+
+    def test_stop_during_queue_resume(self):
+        cancel = threading.Event()
+        problem = HTTPError("https://api.runpod.ai/v2/studio/run",409,"Conflict",{},io.BytesIO())
+        problem.runpod_code = "ENDPOINT_PAUSED"
+        with patch("cloud.api",side_effect=problem) as api:
+            with self.assertRaisesRegex(ValueError,"Arrêt demandé"):
+                wait_for(api,KEY,"https://api.runpod.ai/v2/studio",{"action":"warmup"},lambda e:cancel.set(),cancel)
+            self.assertEqual(api.call_count,1)
+
+    def test_other_conflicts_and_uncertain_submissions_are_not_repeated(self):
+        url = "https://api.runpod.ai/v2/studio"
+        for action, code in (("warmup","CONFLICT"),("photo","ENDPOINT_PAUSED"),("warmup",None)):
+            body = io.BytesIO(json.dumps({"code":code,"detail":"Conflit "+KEY}).encode())
+            error = HTTPError(url+"/run",409,"Conflict",{},body) if code else TimeoutError()
+            with patch("cloud.private_http.open",side_effect=error) as send:
+                with self.assertRaises(OSError):
+                    wait_for(real_api,KEY,url,{"action":action},self.lines.append)
+                self.assertEqual(send.call_count,1)
+                self.assertNotIn(KEY,getattr(error,"studio_message",""))
+
     def test_interruption_and_recovery(self):
         self.run_job(START)
         self.service.forbid_stop = True

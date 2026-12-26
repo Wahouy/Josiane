@@ -8,11 +8,13 @@ import secrets
 import tempfile
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 
 DATA = Path(__file__).resolve().parents[1] / "studio_data"
 PROFILES = {"profile.json", "voice.wav", "reference.png", "character.safetensors"}
 MEDIA = {"photo": {"photo.png"}, "video": {"video.mp4"}, "create_character": PROFILES}
 CHUNK = 4 << 20
+RESUME_TIMEOUT = 75
 
 
 def create_character(call, data, event, root=DATA):
@@ -40,6 +42,33 @@ def describe(path):
         return {"size": path.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
 
 
+def submit_job(api, key, url, request, event, cancel):
+    """Après la réactivation, /run peut encore signaler ENDPOINT_PAUSED pendant quelques secondes."""
+    warmup = request["input"]["action"] == "warmup"
+    started = time.monotonic()
+    delay = 2
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise ValueError("Arrêt demandé")
+        try:
+            return api(key, url, request)
+        except HTTPError as exc:
+            # Ne jamais rejouer un envoi ambigu ni une tâche déjà acceptée.
+            if not (warmup and exc.code == 409 and getattr(exc, "runpod_code", None) == "ENDPOINT_PAUSED"):
+                raise
+            elapsed = time.monotonic() - started
+            remaining = RESUME_TIMEOUT - elapsed
+            if remaining <= 0:
+                raise ValueError(f"La file Runpod reste en pause après {RESUME_TIMEOUT} s (409 ENDPOINT_PAUSED).") from exc
+            wait = min(delay, remaining)
+            event({"progress": {"stage": "resuming", "elapsed": int(elapsed), "limit": RESUME_TIMEOUT}})
+            if cancel is None:
+                time.sleep(wait)
+            elif cancel.wait(wait):
+                raise ValueError("Arrêt demandé") from exc
+            delay = min(delay * 2, 6)
+
+
 def wait_for(api, key, endpoint, payload, event, cancel=None, account=None, track=None):
     """Les petites commandes privilégient runsync. Une réponse en file conserve le même job."""
     quick = payload["action"] not in (*MEDIA, "warmup", "generate_prompt")
@@ -47,8 +76,9 @@ def wait_for(api, key, endpoint, payload, event, cancel=None, account=None, trac
     purge = payload["action"] == "purge"
     route = "/runsync" if quick and not purge else "/run"
     ttl = 35 if purge else (timeout + 900)
-    job = api(key, endpoint+route, {"input": payload, "policy": {
-        "executionTimeout": (20 if purge else timeout) * 1000, "ttl": ttl * 1000}})
+    request = {"input": payload, "policy": {
+        "executionTimeout": (20 if purge else timeout) * 1000, "ttl": ttl * 1000}}
+    job = submit_job(api, key, endpoint+route, request, event, cancel)
     job_id = job["id"]
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", job_id):
         raise ValueError("Identifiant Runpod incorrect")
