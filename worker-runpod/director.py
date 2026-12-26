@@ -56,6 +56,11 @@ action, camera, light, dialogue, sound, music."""
                   "Écris dans la langue de la demande. Décris geste, expression, composition, focale, ouverture, "
                   "profondeur de champ, lumière naturelle, décor, matières et ambiance. Aucun minutage ni son. "
                   "Renvoie un objet shots contenant un seul objet action, camera, light, setting.")
+    if mode == "full":
+        system += (" Si le texte est déjà structuré, traite-le comme une source d’inspiration. "
+                   "Crée une nouvelle mise en scène avec des gestes et des cadrages différents. "
+                   "Garde le sujet, les contraintes exprimées et les répliques demandées. "
+                   "Ne recopie pas le découpage reçu.")
     system += (" Destination réseaux grand public, style SFW." if branch == "public_sfw" else
                " Destination exclusive privée, ambiance adulte, suggestive et cinématographique, sujets adultes vêtus.")
     shot = {"type": "object", "additionalProperties": False, "required": list(fields),
@@ -102,6 +107,26 @@ def render(content, duration, idea="", resource="video"):
         if quote.strip() not in speech:
             raise ValueError("Réplique non conservée")
     return {"prompt": "\n\n".join(blocks), "shots": shots, "duration": duration}
+
+
+def check_revision(idea, result, mode):
+    """Comparer le texte produit sans altérer la demande transmise au modèle."""
+    def normalized(text):
+        return " ".join(text.casefold().split())
+
+    if not idea.strip():
+        return
+    same = normalized(idea) == normalized(result["prompt"])
+    if mode == "full":
+        original = normalized(idea)
+        same = same or all(normalized(shot[field]) in original for shot in result["shots"]
+                           for field in ("action", "camera"))
+    if same:
+        raise RepeatedScript("La proposition reprend le texte fourni. Change la mise en scène et le cadrage.")
+
+
+class RepeatedScript(ValueError):
+    pass
 
 
 class Director:
@@ -156,10 +181,17 @@ class Director:
                 answer = json.load(response)["choices"][0]["message"]["content"]
             try:
                 result = render(answer, duration, idea, resource)
+                check_revision(idea, result, mode)
                 if len(result["prompt"]) > 8000:
                     raise ValueError("Raccourcis le résultat à 8 000 caractères maximum")
                 return dict(result, resource=resource, branch=branch)
             except (ValueError, KeyError, TypeError) as error:
+                if isinstance(error, RepeatedScript):
+                    if attempt:
+                        raise RuntimeError("Qwen a répété le scénario deux fois. Le texte initial est conservé.") from error
+                    request["messages"][0]["content"] += "\n" + str(error)
+                    request["temperature"] = 0.95
+                    continue
                 if attempt:
                     raise RuntimeError("Scénario incomplet après deux essais") from error
                 request["messages"][0]["content"] += f"\nCorrige impérativement le défaut suivant — {error}"

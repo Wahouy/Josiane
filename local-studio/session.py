@@ -216,6 +216,8 @@ class Session:
             self.ensure_worker()
             if op == "generate_prompt":
                 result = self.call(data)
+                if result["prompt"].strip() == data.get("prompt", "").strip():
+                    raise ValueError("Qwen a répété le texte. Le scénario initial reste dans le champ.")
                 self.lib.script(data, result)
                 return result
             if op == "create_character":

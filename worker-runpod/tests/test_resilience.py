@@ -8,7 +8,7 @@ import numpy as np
 from safetensors.numpy import save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from director import build_request, render, STILL, validate_request
+from director import build_request, render, STILL, validate_request, check_revision, RepeatedScript
 from train_lora import validate_lora, trained_file, run_trainer, config
 
 
@@ -78,3 +78,19 @@ class Resilience(unittest.TestCase):
         self.assertEqual(len(render(json.dumps({"shots":[shot]}), 10, resource="photo")["shots"]), 1)
         with self.assertRaises(ValueError):
             render(json.dumps({"shots":[shot, shot]}), 10, resource="photo")
+
+    def test_full_must_change_staging_even_with_formatted_input(self):
+        shot = dict(action="Une porte s’ouvre", camera="35 mm fixe", light="Aube",
+                    dialogue="Bonjour", sound="Vent", music="Silence")
+        original = render(json.dumps({"shots":[shot, shot]}), 10)["prompt"]
+        for variant in (shot, dict(shot, light="Midi")):
+            with self.assertRaises(RepeatedScript):
+                check_revision(original, render(json.dumps({"shots":[variant, shot]}), 10), "full")
+        new = render(json.dumps({"shots":[shot, dict(shot, action="Le train démarre")]}), 10, original)
+        check_revision(original, new, "full")
+        self.assertIn("« Bonjour »", new["prompt"])
+
+    def test_duplicate_photo(self):
+        photo = render(json.dumps({"shots":[dict.fromkeys(STILL, "Pluie")]}), 10, resource="photo")
+        with self.assertRaises(RepeatedScript):
+            check_revision(photo["prompt"], photo, "full")
